@@ -6,13 +6,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { CliUsageStore } = require('../electron/cli-usage/store.cjs');
-const { UsageSyncService, UPLOAD_INTERVAL, PULL_INTERVAL, RETRY_INTERVAL } = require('../electron/usage-sync/index.cjs');
+const { UsageSyncService, UPLOAD_PULL_DELAY, PULL_INTERVAL, RETRY_INTERVAL } = require('../electron/usage-sync/index.cjs');
 const { encrypt, decrypt } = require('../electron/usage-sync/crypto.cjs');
-const { normalizeConfig, parseListing, parseDirectory, WebDavClient } = require('../electron/usage-sync/webdav.cjs');
+const { normalizeConfig, normalizeSchedule, parseListing, parseDirectory, WebDavClient } = require('../electron/usage-sync/webdav.cjs');
 const { mockWebDav } = require('./helpers/mock-webdav.cjs');
 
 const PASSPHRASE = 'sixkey';
 const settings = (endpoint, extra) => ({ enabled: true, endpoint, username: 'sync-user', password: 'app-password-for-tests', passphrase: PASSPHRASE, folder: 'QuotaDesk', ...extra });
+const localTime = (time, dayOffset = 0) => { const [hour, minute] = time.split(':').map(Number); const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, hour, minute).getTime(); };
 function device(t, endpoint, clock = { value: Date.now() }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-sync-test-'));
   const db = new CliUsageStore(path.join(dir, 'usage.sqlite'));
@@ -123,25 +124,83 @@ test('两设备全量更新：本机不回流、导入来源不上云、重复�
   }
 });
 
-test('自动上传 24 小时间隔持久化，30 分钟拉取，不变不上传，手动允许提前', async (t) => {
-  const dav = await mockWebDav(t), a = device(t, dav.endpoint);
+test('到点上传，上传完 5 分钟后额外拉取一次，常规拉取仍每 30 分钟；不变不上传，手动允许提前', async (t) => {
+  const dav = await mockWebDav(t), a = device(t, dav.endpoint, { value: localTime('23:40') }), b = device(t, dav.endpoint, { value: localTime('23:40') });
+  const remote = () => a.db.archives.info().imported.reduce((sum, source) => sum + source.totalTokens, 0);
+  b.add('b1', 5); await b.service.run({ manual: true });
   a.add('one', 10); await a.service.tick();
-  const firstAt = a.service.status().lastUploadAt;
+  assert.equal(remote(), 5);
+  assert.equal(a.service.status().nextUploadAt, localTime('00:00', 1));
+  assert.equal(a.service.status().nextCheckAt, localTime('23:45'));
+  a.clock.value = localTime('23:45'); await a.service.tick();
+  assert.equal(a.service.status().nextCheckAt, localTime('00:10', 1));
+  b.add('b2', 7); await b.service.run({ manual: true });
   a.add('two', 20);
-  const count = snapshotPuts(dav).length;
-  a.clock.value += PULL_INTERVAL;
+  const ownPuts = () => snapshotPuts(dav).filter((r) => r.path.includes(`/v2/${a.id}/`)).length;
+  const uploads = ownPuts();
+  a.clock.value = localTime('23:59'); await a.service.tick();
+  assert.equal(remote(), 5); assert.equal(ownPuts(), uploads);
   const resumed = a.makeService(); t.after(() => resumed.dispose());
-  await resumed.tick();
-  assert.equal(snapshotPuts(dav).length, count);
-  assert.equal(resumed.status().lastUploadAt, firstAt);
-  a.clock.value = firstAt + UPLOAD_INTERVAL;
-  await resumed.tick();
-  assert.equal(snapshotPuts(dav).length, count + 1);
+  a.clock.value = localTime('00:00', 1); await resumed.tick();
+  assert.equal(ownPuts(), uploads + 1);
+  assert.equal(remote(), 5);
+  assert.equal(resumed.status().lastUploadAt, a.clock.value);
+  assert.equal(resumed.status().nextCheckAt, a.clock.value + UPLOAD_PULL_DELAY);
+  const again = a.makeService(); t.after(() => again.dispose());
+  a.clock.value = localTime('00:04', 1); await again.tick();
+  assert.equal(remote(), 5);
+  a.clock.value = localTime('00:05', 1); await again.tick();
+  assert.equal(remote(), 12);
+  assert.equal(ownPuts(), uploads + 1);
+  assert.equal(again.status().nextCheckAt, localTime('00:10', 1));
+  b.add('b3', 3); await b.service.run({ manual: true });
+  a.clock.value = localTime('00:09', 1); await again.tick();
+  assert.equal(remote(), 12);
+  a.clock.value = localTime('00:10', 1); await again.tick();
+  assert.equal(remote(), 15);
+  assert.equal(again.status().nextCheckAt, localTime('00:40', 1));
+  a.clock.value = localTime('00:00', 2); await again.tick();
+  assert.equal(ownPuts(), uploads + 1);
+  assert.equal(again.status().lastUploadAt, a.clock.value);
   a.add('three', 30);
-  await resumed.run({ manual: true });
-  assert.equal(snapshotPuts(dav).length, count + 2);
-  assert.equal(JSON.stringify(resumed.status()).includes(PASSPHRASE), false);
-  assert.equal(JSON.stringify(resumed.status()).includes('app-password-for-tests'), false);
+  await again.run({ manual: true });
+  assert.equal(ownPuts(), uploads + 2);
+  assert.equal(JSON.stringify(again.status()).includes(PASSPHRASE), false);
+  assert.equal(JSON.stringify(again.status()).includes('app-password-for-tests'), false);
+});
+
+test('同步时间可设多项：去重与格式校验，错过的时间点只补做一次，清空后不再定时上传', async (t) => {
+  const dav = await mockWebDav(t), a = device(t, dav.endpoint, { value: localTime('11:00') });
+  assert.deepEqual(a.service.status().config.schedule, ['00:00']);
+  a.service.saveConfig({ schedule: ['12:00', '09:30', '12:00'] });
+  assert.deepEqual(a.values.config.schedule, ['12:00', '09:30']);
+  const everyFifteen = Array.from({ length: 33 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`);
+  for (const schedule of ['09:30', ['9:30'], ['24:00'], ['09:60'], ['09:30:00'], [null], everyFifteen]) {
+    assert.throws(() => a.service.saveConfig({ schedule }), /同步时间/);
+  }
+  assert.deepEqual(a.service.status().config.schedule, ['12:00', '09:30']);
+  assert.deepEqual(normalizeConfig({ schedule: ['08:00', '08:00'] }).schedule, ['08:00']);
+  assert.deepEqual(normalizeSchedule(undefined), ['00:00']);
+  assert.deepEqual(normalizeSchedule([]), []);
+  a.add('one', 1); await a.service.tick();
+  const uploads = snapshotPuts(dav).length;
+  assert.equal(a.service.status().nextUploadAt, localTime('12:00'));
+  const resumed = a.makeService(); t.after(() => resumed.dispose());
+  a.clock.value = localTime('12:00'); await resumed.tick();
+  assert.equal(snapshotPuts(dav).length, uploads);
+  assert.equal(resumed.status().lastUploadAt, a.clock.value);
+  assert.equal(resumed.status().nextUploadAt, localTime('09:30', 1));
+  a.clock.value = localTime('09:29', 1); await resumed.tick();
+  assert.notEqual(resumed.status().lastUploadAt, a.clock.value);
+  a.clock.value = localTime('09:31', 1); await resumed.tick();
+  assert.equal(resumed.status().lastUploadAt, a.clock.value);
+  assert.equal(resumed.status().nextUploadAt, localTime('12:00', 1));
+  const restarted = a.makeService(); t.after(() => restarted.dispose());
+  assert.equal(restarted.status().nextUploadAt, localTime('12:00', 1));
+  restarted.saveConfig({ schedule: [] });
+  assert.equal(restarted.status().nextUploadAt, null);
+  assert.equal(restarted.status().nextCheckAt, localTime('09:36', 1));
+  assert.deepEqual(a.makeService().status().config.schedule, []);
 });
 
 test('自动检查不变的来源跳过大快照，手动同步重新核验完整快照', async (t) => {

@@ -5,19 +5,40 @@ const { encrypt, decrypt, SyncError } = require('./crypto.cjs');
 const { WebDavClient, normalizeConfig, HEAD_NAME } = require('./webdav.cjs');
 const { discover, ensureKey, readPublished, loadSnapshot, publish, SnapshotError } = require('./protocol.cjs');
 
-const UPLOAD_INTERVAL = 24 * 60 * 60 * 1000;
+// Publishing at a configured time is followed by an extra pull a few minutes later, so this
+// device reads what the others published. The regular pull keeps its own cadence.
+const UPLOAD_PULL_DELAY = 5 * 60 * 1000;
 const PULL_INTERVAL = 30 * 60 * 1000;
 const RETRY_INTERVAL = 15 * 60 * 1000;
 const isId = (id) => typeof id === 'string' && HEAD_NAME.test(`${id}.json`);
 const stamp = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
 const contextFor = (c) => crypto.createHash('sha256').update(JSON.stringify([c.endpoint, c.username, c.folder])).digest('hex');
-const freshState = (context) => ({ version: 1, transportVersion: 2, context, lastUploadAt: 0, lastSuccessAt: 0, nextAttemptAt: 0, received: {}, ignored: [] });
+const freshState = (context) => ({ version: 1, transportVersion: 2, context, lastUploadAt: 0, lastSuccessAt: 0, nextAttemptAt: 0, lastUploadSlot: 0, postUploadPullAt: 0, received: {}, ignored: [] });
+
+// Slots of the local-time schedule around `now`: the latest occurrence at or before it, and the next one.
+function around(schedule, now) {
+  const current = new Date(now);
+  const [year, month, date] = [current.getFullYear(), current.getMonth(), current.getDate()];
+  let previous = -Infinity, next = Infinity;
+  for (const time of schedule) {
+    const [hour, minute] = time.split(':').map(Number);
+    const today = new Date(year, month, date, hour, minute).getTime();
+    if (today <= now) {
+      previous = Math.max(previous, today);
+      next = Math.min(next, new Date(year, month, date + 1, hour, minute).getTime());
+    } else {
+      next = Math.min(next, today);
+      previous = Math.max(previous, new Date(year, month, date - 1, hour, minute).getTime());
+    }
+  }
+  return { previous, next };
+}
 
 function loadState(raw, context) {
   const clean = freshState(context);
   if (!raw || raw.version !== 1 || raw.context !== context) return clean;
-  for (const field of ['lastUploadAt', 'lastSuccessAt', 'nextAttemptAt']) clean[field] = stamp(raw[field]);
-  if (raw.transportVersion !== 2) { clean.lastUploadAt = 0; clean.nextAttemptAt = 0; }
+  for (const field of ['lastUploadAt', 'lastSuccessAt', 'nextAttemptAt', 'lastUploadSlot', 'postUploadPullAt']) clean[field] = stamp(raw[field]);
+  if (raw.transportVersion !== 2) { clean.lastUploadAt = 0; clean.nextAttemptAt = 0; clean.postUploadPullAt = 0; }
   clean.lastError = typeof raw.lastError === 'string' ? raw.lastError.slice(0, 500) : '';
   clean.vaultId = isId(raw.vaultId) ? raw.vaultId : '';
   clean.lastResult = raw.lastResult && typeof raw.lastResult === 'object' ? {
@@ -50,15 +71,51 @@ class UsageSyncService {
   }
 
   status() {
-    const { enabled, endpoint, username, folder, password, passphrase } = this.config;
+    const { enabled, endpoint, username, folder, password, passphrase, schedule } = this.config;
+    const now = this.now();
+    const upload = this.uploadDue(now);
+    // A failed run holds the upload until the retry time as well.
+    const nextUploadAt = upload.due ? Math.max(now, this.state.lastError ? this.state.nextAttemptAt : now) : upload.next;
+    const nextCheckAt = Math.max(now, Math.min(this.state.nextAttemptAt, this.state.postUploadPullAt || Infinity));
     return {
-      config: { enabled, endpoint, username, folder, hasPassword: Boolean(password), hasPassphrase: Boolean(passphrase) },
+      config: { enabled, endpoint, username, folder, schedule: [...schedule], hasPassword: Boolean(password), hasPassphrase: Boolean(passphrase) },
       running: Boolean(this.promise), mode: this.mode, lastUploadAt: this.state.lastUploadAt || null,
-      lastSuccessAt: this.state.lastSuccessAt || null, nextUploadAt: enabled ? (this.state.lastUploadAt ? this.state.lastUploadAt + UPLOAD_INTERVAL : this.now()) : null,
-      nextCheckAt: enabled ? (this.state.nextAttemptAt || this.now()) : null,
+      lastSuccessAt: this.state.lastSuccessAt || null,
+      nextUploadAt: enabled && Number.isFinite(nextUploadAt) ? nextUploadAt : null,
+      nextCheckAt: enabled && Number.isFinite(nextCheckAt) ? nextCheckAt : null,
       lastError: this.loadError || this.state.lastError || '', lastResult: this.state.lastResult || null,
       ignored: this.state.ignored.map((s) => ({ ...s })),
     };
+  }
+
+  // The most recent configured time counts once. A device that was closed at that time
+  // uploads at its next start instead.
+  uploadDue(now) {
+    const { previous, next } = around(this.config.schedule, now);
+    return { due: previous > this.state.lastUploadSlot, slot: previous, next };
+  }
+
+  // What a scheduled run should do now: a due upload time, the regular pull, the extra pull
+  // after an upload, or — once the backoff is over — a retry of whatever failed.
+  plan(now = this.now()) {
+    const failed = Boolean(this.state.lastError);
+    if (failed && now < this.state.nextAttemptAt) return { retry: true };
+    const upload = this.uploadDue(now);
+    const extra = this.state.postUploadPullAt > 0 && now >= this.state.postUploadPullAt;
+    const regular = failed || now >= this.state.nextAttemptAt;
+    return { upload: upload.due, uploadSlot: upload.slot, pull: failed || extra || regular, regular, extra };
+  }
+
+  // Wake exactly at the next upload time or pull instead of waiting for the minute tick.
+  arm() {
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = null;
+    if (this.disposed || !this.timer || !this.config.enabled) return;
+    const status = this.status();
+    const delay = Math.min(status.nextUploadAt ?? Infinity, status.nextCheckAt ?? Infinity) - this.now();
+    if (!Number.isFinite(delay)) return;
+    this.wakeTimer = setTimeout(() => { this.wakeTimer = null; this.tick().catch(() => {}); }, Math.min(Math.max(delay, 1000), 2 ** 31 - 1));
+    this.wakeTimer.unref?.();
   }
 
   notify() { this.onStatus(this.status()); }
@@ -78,6 +135,7 @@ class UsageSyncService {
     this.loadError = '';
     this.persist();
     this.notify();
+    this.arm();
     return this.status();
   }
 
@@ -94,7 +152,7 @@ class UsageSyncService {
     this.state.ignored = this.state.ignored.filter((s) => s.sourceId !== sourceId);
     delete this.state.received[sourceId];
     this.state.nextAttemptAt = 0;
-    this.persist(); this.notify();
+    this.persist(); this.notify(); this.arm();
     return this.status();
   }
 
@@ -104,11 +162,13 @@ class UsageSyncService {
     this.timer.unref?.();
     this.startTimer = setTimeout(() => this.tick().catch(() => {}), 5_000);
     this.startTimer.unref?.();
+    this.arm();
   }
 
   tick() {
-    if (this.disposed || !this.config.enabled || this.promise || this.now() < this.state.nextAttemptAt) return Promise.resolve(this.status());
-    return this.run();
+    if (this.disposed || !this.config.enabled || this.promise) return Promise.resolve(this.status());
+    const plan = this.plan();
+    return plan.retry || (!plan.upload && !plan.pull) ? Promise.resolve(this.status()) : this.run();
   }
 
   exclusive(mode, action) {
@@ -117,7 +177,7 @@ class UsageSyncService {
     this.mode = mode;
     this.controller = new AbortController();
     this.promise = Promise.resolve().then(action).finally(() => {
-      this.promise = null; this.mode = ''; this.controller = null; this.notify();
+      this.promise = null; this.mode = ''; this.controller = null; this.notify(); this.arm();
     });
     this.notify();
     return this.promise;
@@ -154,6 +214,9 @@ class UsageSyncService {
     if (!this.config.enabled) return Promise.reject(new SyncError('请先保存并启用 WebDAV 同步'));
     return this.exclusive('sync', async () => {
       const result = { uploaded: false, added: 0, updated: 0, skipped: 0 };
+      // Manual runs always do both. Scheduled runs only do what is due: a passed upload time,
+      // the regular pull and the extra pull after an upload.
+      const tasks = manual ? { upload: true, pull: true, regular: true } : this.plan();
       try {
         const dav = this.client();
         await dav.ensureFolder();
@@ -163,12 +226,13 @@ class UsageSyncService {
           this.state.vaultId = vaultId;
           this.state.received = {};
           this.state.lastUploadAt = 0;
+          this.state.lastUploadSlot = 0;
           this.persist();
         }
         const info = await this.archives.getArchiveInfo();
         const localId = info.local.sourceId;
         const existing = new Map(info.imported.map((s) => [s.sourceId, s]));
-        for (const [sourceId, source] of catalog.sources) {
+        if (tasks.pull) for (const [sourceId, source] of catalog.sources) {
           if (sourceId === localId || this.state.ignored.some((s) => s.sourceId === sourceId)) { result.skipped++; continue; }
           const cached = this.state.received[sourceId];
           const published = await readPublished(dav, source, vaultId, this.config.passphrase);
@@ -191,7 +255,7 @@ class UsageSyncService {
           else delete this.state.received[sourceId];
           this.persist();
         }
-        if (manual || !this.state.lastUploadAt || this.now() >= this.state.lastUploadAt + UPLOAD_INTERVAL) {
+        if (tasks.upload) {
           // Await an already running scan, but do not turn on scans the user disabled.
           if (this.archives.scanPromise) await this.archives.scanPromise;
           const payload = await this.archives.exportArchives('local');
@@ -215,10 +279,16 @@ class UsageSyncService {
             result.uploaded = true;
           }
           this.state.lastUploadAt = this.now();
+          if (!manual) {
+            this.state.lastUploadSlot = tasks.uploadSlot;
+            this.state.postUploadPullAt = this.state.lastUploadAt + UPLOAD_PULL_DELAY;
+          }
           this.persist();
         }
         this.state.lastSuccessAt = this.now();
-        this.state.nextAttemptAt = this.now() + PULL_INTERVAL;
+        // The extra pull does not push back the regular one.
+        if (tasks.regular) this.state.nextAttemptAt = this.state.lastSuccessAt + PULL_INTERVAL;
+        if (tasks.extra) this.state.postUploadPullAt = 0;
         this.state.lastError = '';
         this.state.lastResult = result;
         this.persist();
@@ -227,6 +297,7 @@ class UsageSyncService {
         const message = error instanceof SyncError ? error.message : '用量同步失败，已保留本地档案；请检查本地存储空间后重试';
         this.state.lastError = message;
         this.state.nextAttemptAt = this.now() + RETRY_INTERVAL;
+        this.state.postUploadPullAt = 0;
         try { this.persist(); } catch { /* Report the original failure even when local storage is unavailable. */ }
         throw new SyncError(message);
       }
@@ -235,9 +306,9 @@ class UsageSyncService {
 
   dispose() {
     this.disposed = true;
-    clearInterval(this.timer); clearTimeout(this.startTimer);
+    clearInterval(this.timer); clearTimeout(this.startTimer); clearTimeout(this.wakeTimer);
     this.controller?.abort();
   }
 }
 
-module.exports = { UsageSyncService, UPLOAD_INTERVAL, PULL_INTERVAL, RETRY_INTERVAL };
+module.exports = { UsageSyncService, UPLOAD_PULL_DELAY, PULL_INTERVAL, RETRY_INTERVAL };

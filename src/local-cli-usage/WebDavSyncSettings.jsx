@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Cloud, LoaderCircle, LockKeyhole, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Cloud, LoaderCircle, LockKeyhole, RefreshCw } from 'lucide-react';
 import { formatLocalDateTime } from './local-cli-usage-format';
+import UsageSyncScheduleModal from './UsageSyncScheduleModal';
 
 const fieldsFrom = (config) => ({ enabled: config.enabled, endpoint: config.endpoint, username: config.username, folder: config.folder, password: '', passphrase: '' });
 const when = (value) => value ? formatLocalDateTime(value) : '尚无记录';
+const scheduleText = (schedule) => !schedule.length ? '未设置，不会自动上传' : `${schedule.length > 4 ? `每天 ${schedule.slice(0, 3).join('、')} 等 ${schedule.length} 个时间` : `每天 ${schedule.join('、')}`} 上传，上传完 5 分钟后读取其他设备`;
 
 export default function WebDavSyncSettings({ showHeading = true }) {
   const bridge = window.quotaDesk;
@@ -12,6 +14,8 @@ export default function WebDavSyncSettings({ showHeading = true }) {
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState(null);
   const [buildVersion, setBuildVersion] = useState('');
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
   const feedback = useRef(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -45,12 +49,22 @@ export default function WebDavSyncSettings({ showHeading = true }) {
       }
     } finally { if (alive.current) setBusy(''); }
   };
+  // The popup saves on its own, so unsaved edits in the form above stay as they are.
+  const saveSchedule = async (schedule) => {
+    setScheduleBusy(true);
+    try {
+      const next = await bridge.saveUsageSyncConfig({ schedule });
+      if (alive.current) { setStatus(next); setScheduleOpen(false); setNotice({ ok: true, text: '同步时间已保存' }); }
+    } finally { if (alive.current) setScheduleBusy(false); }
+  };
+  const schedule = status?.config?.schedule || [];
   return <section className="drawer-section usage-sync-settings" aria-label="WebDAV 云同步">
     <div className="drawer-section-title">{showHeading && <><Cloud size={16} /><span>WebDAV 云同步</span></>}<span className="usage-archive-badge">客户端加密</span></div>
     {buildVersion && <p className="usage-sync-build">当前版本 v{buildVersion}</p>}
     <p className="usage-archive-help">连接你自己的网盘或 NAS，每台设备只上传本机档案，其他来源按版本更新到导入档案中。</p>
     {draft && <form onSubmit={(event) => { event.preventDefault(); run('save', () => bridge.saveUsageSyncConfig(draft), '同步配置已保存'); }}>
-      <label className="setting-toggle"><span><b>启用自动同步</b><small>每 24 小时上传一次，应用关闭时下次启动补同步</small></span><input type="checkbox" checked={draft.enabled} disabled={locked} onChange={(event) => change('enabled', event.target.checked)} /><i /></label>
+      <label className="setting-toggle"><span><b>启用自动同步</b><small>到点上传本机档案，应用关闭时下次启动补同步</small></span><input type="checkbox" checked={draft.enabled} disabled={locked} onChange={(event) => change('enabled', event.target.checked)} /><i /></label>
+      <div className="setting-select"><span><b>同步时间</b><small>{scheduleText(schedule)}</small></span><button type="button" className="outline-button usage-sync-schedule-row-button" disabled={locked} onClick={() => setScheduleOpen(true)}><Clock size={13} />设置</button></div>
       <div className="usage-sync-fields">
         <label>WebDAV 服务地址<input aria-label="WebDAV 服务地址" type="url" maxLength={2048} placeholder="https://dav.jianguoyun.com/dav/" value={draft.endpoint} disabled={locked} onChange={(event) => change('endpoint', event.target.value)} /></label>
         <label>用户名<input aria-label="WebDAV 用户名" autoComplete="off" maxLength={1024} value={draft.username} disabled={locked} onChange={(event) => change('username', event.target.value)} /></label>
@@ -73,12 +87,13 @@ export default function WebDavSyncSettings({ showHeading = true }) {
         <dt>自动同步</dt><dd>{status.running ? status.mode === 'test' ? '正在测试连接…' : '正在同步…' : status.config.enabled ? '已开启' : '未开启'}</dd>
         <dt>最近检查成功</dt><dd>{when(status.lastSuccessAt)}</dd>
         <dt>本机上传检查</dt><dd>{when(status.lastUploadAt)}</dd>
-        {status.config.enabled && <><dt>下次自动上传</dt><dd>{status.lastUploadAt ? when(status.nextUploadAt) : '首次同步时上传'}</dd><dt>{status.lastError ? '下次重试' : '下次检查'}</dt><dd>{when(status.nextCheckAt)}</dd></>}
+        {status.config.enabled && <><dt>下次自动上传</dt><dd>{status.nextUploadAt ? when(status.nextUploadAt) : '未设置同步时间'}</dd><dt>{status.lastError ? '下次重试' : '下次读取'}</dt><dd>{status.nextCheckAt ? when(status.nextCheckAt) : '—'}</dd></>}
       </dl>
-      <p className="usage-archive-help">每 30 分钟检查其他设备更新；失败后 15 分钟重试。立即同步可提前上传，新版完整替换对应来源，重复档案自动跳过。云端文件缺失不会删除本地档案。</p>
+      <p className="usage-archive-help">到点上传完成后 5 分钟再读取一次其他设备，其余时间每 30 分钟读取；失败后 15 分钟重试。立即同步可提前上传，新版完整替换对应来源，重复档案自动跳过。云端文件缺失不会删除本地档案。</p>
       {status.lastError && !notice && <div className="usage-archive-notice is-error" role="alert">{status.lastError}</div>}
       {status.ignored.length > 0 && <details className="usage-sync-ignored"><summary>已暂停接收的来源（{status.ignored.length}）</summary>{status.ignored.map((source) => <div key={source.sourceId}><span title={source.sourceId}>{source.label}</span><button type="button" className="outline-button" disabled={locked} onClick={() => run('restore', () => bridge.restoreUsageSyncSource(source.sourceId), '已恢复接收，下次同步时重新读取该来源')}>恢复接收</button></div>)}</details>}
     </>}
     {!draft && notice && <div ref={feedback} className="usage-archive-notice is-error" role="alert">{notice.text}</div>}
+    {scheduleOpen && <UsageSyncScheduleModal schedule={schedule} busy={scheduleBusy || Boolean(status?.running)} onClose={() => setScheduleOpen(false)} onSave={saveSchedule} />}
   </section>;
 }

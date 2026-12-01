@@ -1108,6 +1108,29 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .usage-sync-ignored > div { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .usage-sync-ignored > div > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .usage-sync-ignored .outline-button { padding: 5px 7px; font-size: 10px; }
+.usage-sync-schedule-row-button { flex-shrink: 0; padding: 7px 10px; font-size: 11px; }
+/* 同步时间弹窗：弹窗本身不滚动，列表超过上限后才在内部滚动 */
+.usage-sync-schedule-modal { display: flex; flex-direction: column; width: min(380px, 100%); max-height: calc(100dvh - 40px); overflow: hidden; }
+.usage-sync-schedule-modal .modal-head { align-items: flex-start; margin-bottom: 10px; }
+.usage-sync-schedule-modal .modal-head h2 { font-size: 16px; }
+.usage-sync-schedule-modal .modal-head small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.usage-sync-schedule-modal .icon-button { flex: 0 0 auto; margin: -4px -6px 0 0; }
+.usage-sync-schedule-list { display: grid; align-content: start; gap: 6px; min-height: 0; max-height: min(300px, 42dvh); overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; }
+.usage-sync-schedule-list::-webkit-scrollbar { width: 5px; }
+.usage-sync-schedule-list::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--scrollbar); }
+.usage-sync-schedule-list::-webkit-scrollbar-track { background: transparent; }
+.usage-sync-schedule-row { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--control); }
+.usage-sync-schedule-row input, .usage-sync-schedule-add input { flex: 0 0 auto; width: 104px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--ink); background: var(--surface); font-family: 'DM Mono', 'Noto Sans SC', monospace; font-size: 14px; font-variant-numeric: tabular-nums; }
+.usage-sync-schedule-row input:focus-visible, .usage-sync-schedule-add input:focus-visible { outline: 0; border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
+.usage-sync-schedule-row input:disabled, .usage-sync-schedule-add input:disabled { opacity: .6; }
+.usage-sync-schedule-pull { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-soft); font-size: 11px; }
+.usage-sync-schedule-row .row-icon-button { flex: 0 0 auto; width: 26px; height: 26px; }
+.usage-sync-schedule-empty { margin: 0; padding: 14px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 11px; line-height: 1.6; text-align: center; }
+.usage-sync-schedule-add { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; margin-top: 8px; }
+.usage-sync-schedule-add .outline-button { flex: 0 0 auto; padding: 8px 10px; }
+.usage-sync-schedule-add small { flex: 1 1 auto; min-width: 0; color: var(--faint); font-size: 10px; line-height: 1.4; text-align: right; }
+.usage-sync-schedule-modal .usage-archive-notice { flex: 0 0 auto; margin: 10px 0 0; padding: 7px 9px; font-size: 11px; }
+.usage-sync-schedule-modal .modal-actions { flex: 0 0 auto; margin-top: 14px; padding-top: 13px; }
 
 .widget-setting-preview { display: none; }
 .widget-setting-preview + .outline-button { margin-top: 12px; }

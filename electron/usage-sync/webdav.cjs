@@ -5,9 +5,25 @@ const SOURCE_ID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const HEAD_NAME = new RegExp(`^(${SOURCE_ID})\\.json$`);
 const BLOB_NAME = new RegExp(`^${SOURCE_ID}\\.${SOURCE_ID}\\.snapshot\\.json$`);
 
+const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
+const MAX_SCHEDULE = 32;
+
+// Local wall-clock times ("HH:mm") at which this device publishes its own archive.
+function normalizeSchedule(raw) {
+  if (raw === undefined) return ['00:00'];
+  if (!Array.isArray(raw) || raw.length > MAX_SCHEDULE) throw new SyncError(`同步时间需要是最多 ${MAX_SCHEDULE} 项的列表`);
+  const times = [];
+  for (const time of raw) {
+    if (typeof time !== 'string' || !TIME_OF_DAY.test(time)) throw new SyncError('同步时间需要是 00:00–23:59 之间的 HH:mm 时间');
+    if (!times.includes(time)) times.push(time);
+  }
+  return times;
+}
+
 function normalizeConfig(raw = {}, previous = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SyncError('同步配置格式无效');
   const value = { ...previous, ...raw };
+  const schedule = normalizeSchedule(value.schedule);
   const endpoint = String(value.endpoint || '').trim();
   const username = String(value.username || '').trim();
   const folder = String(value.folder ?? 'QuotaDesk').trim().replace(/^\/+|\/+$/g, '');
@@ -29,7 +45,7 @@ function normalizeConfig(raw = {}, previous = {}) {
   if (enabled && (!endpoint || !username || !password || !passphrase)) throw new SyncError('启用同步前，请填写服务地址、用户名、应用密码和同步加密口令');
   const url = endpoint ? new URL(endpoint) : null;
   if (url && !url.pathname.endsWith('/')) url.pathname += '/';
-  return { enabled, endpoint: url?.href || '', username, folder, password, passphrase };
+  return { enabled, endpoint: url?.href || '', username, folder, password, passphrase, schedule };
 }
 
 function xmlText(value) {
@@ -162,4 +178,4 @@ class WebDavClient {
   remove(name) { return this.request(name, 'DELETE', { accept: [200, 204, 404], limit: 64 * 1024 }); }
 }
 
-module.exports = { WebDavClient, normalizeConfig, parseListing, parseDirectory, HEAD_NAME, BLOB_NAME, SOURCE_ID };
+module.exports = { WebDavClient, normalizeConfig, normalizeSchedule, MAX_SCHEDULE, parseListing, parseDirectory, HEAD_NAME, BLOB_NAME, SOURCE_ID };

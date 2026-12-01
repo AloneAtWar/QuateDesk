@@ -55,17 +55,17 @@ class DesktopStore {
   // Sync credentials are main-process-only and excluded from ordinary data exports.
   loadUsageSyncConfig() {
     const saved = this.readJson(this.usageSyncConfigPath, {});
-    const { enabled, endpoint, username, folder } = saved;
-    if (!saved.secrets) return { enabled, endpoint, username, folder };
+    const { enabled, endpoint, username, folder, schedule } = saved;
+    if (!saved.secrets) return { enabled, endpoint, username, folder, schedule };
     if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text')) throw new Error('系统凭据加密不可用');
     const secrets = JSON.parse(safeStorage.decryptString(Buffer.from(saved.secrets, 'base64')));
-    return { enabled, endpoint, username, folder, password: secrets.password, passphrase: secrets.passphrase };
+    return { enabled, endpoint, username, folder, schedule, password: secrets.password, passphrase: secrets.passphrase };
   }
 
-  saveUsageSyncConfig({ enabled, endpoint, username, folder, password, passphrase }) {
+  saveUsageSyncConfig({ enabled, endpoint, username, folder, schedule, password, passphrase }) {
     if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text')) throw new Error('系统凭据加密不可用，无法保存同步密码');
     const secrets = safeStorage.encryptString(JSON.stringify({ password, passphrase })).toString('base64');
-    writeJsonDurable(this.usageSyncConfigPath, { version: 1, enabled, endpoint, username, folder, secrets });
+    writeJsonDurable(this.usageSyncConfigPath, { version: 1, enabled, endpoint, username, folder, schedule, secrets });
   }
 
   loadUsageSyncState() { return this.readJson(this.usageSyncStatePath, null); }
