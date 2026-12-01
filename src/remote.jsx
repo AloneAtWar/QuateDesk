@@ -330,6 +330,7 @@ function App() {
         agent: query?.agent || 'all',
         timezone: query?.timezone || '',
         ...(query?.modelRules ? { modelRules: JSON.stringify(query.modelRules) } : {}),
+        ...(query?.excludedModels?.length ? { excludedModels: JSON.stringify(query.excludedModels) } : {}),
       });
       return requestJson(`/api/cli-usage/summary?${params}`, token);
     },
@@ -342,6 +343,7 @@ function App() {
         kind: query?.scope?.kind === 'range' ? 'range' : 'day',
         ...(query?.scope?.kind === 'range' ? { days: String(query.scope.days ?? 30) } : { date: query?.scope?.date || '' }),
         ...(query?.modelRules ? { modelRules: JSON.stringify(query.modelRules) } : {}),
+        ...(query?.excludedModels?.length ? { excludedModels: JSON.stringify(query.excludedModels) } : {}),
       });
       return requestJson(`/api/cli-usage/models?${params}`, token);
     },

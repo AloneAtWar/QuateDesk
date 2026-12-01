@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const {
   canonicalModelKey, modelDisplayName, hmacHex, safeTokenCount, buildUsageEvent,
   isValidTimeZone, isValidDateString, localDateString, shiftDateString,
-  buildDayBoundaries, computeStreaks, normalizeModelRules, createModelRuleMatcher,
+  buildDayBoundaries, computeStreaks, normalizeModelRules, normalizeExcludedModels,
+  createModelRuleMatcher, UNKNOWN_MODEL_FILTER_KEY,
 } = require('../electron/cli-usage/normalize.cjs');
 
 test('canonicalModelKey 保守归一:NFKC、空格折叠、大小写、平台前缀', () => {
@@ -49,6 +50,30 @@ test('模型规则拒绝空内容、未知模式与无效正则', () => {
   assert.throws(() => normalizeModelRules([{ mode: 'regex', value: '(' }]), /正则无效/);
   assert.throws(() => normalizeModelRules([{ mode: 'prefix', value: 'glm-' }]), /匹配方式/);
   assert.throws(() => normalizeModelRules([{ mode: 'exact', value: ' ' }]), /不能为空/);
+});
+
+test('排除模型列表规范化与过滤:支持前缀归一、去重与未知模型', () => {
+  assert.equal(normalizeExcludedModels(null), null);
+  assert.equal(normalizeExcludedModels([]), null);
+  assert.deepEqual(
+    normalizeExcludedModels([' OpenAI/GPT-5.4 ', 'gpt-5.4', 'unknown@codex', UNKNOWN_MODEL_FILTER_KEY]),
+    ['gpt-5.4', UNKNOWN_MODEL_FILTER_KEY],
+  );
+  assert.throws(() => normalizeExcludedModels('gpt-5.4'), /数组/);
+  assert.throws(() => normalizeExcludedModels(['   ']), /不能为空/);
+
+  // 全局模式排除指定模型与未知模型
+  const globalExclude = createModelRuleMatcher(null, ['gpt-5.4', UNKNOWN_MODEL_FILTER_KEY]);
+  assert.equal(globalExclude('gpt-5.4'), false);
+  assert.equal(globalExclude(null, 'openai/GPT-5.4'), false);
+  assert.equal(globalExclude('gpt-5.3'), true);
+  assert.equal(globalExclude(null, null), false);
+
+  // 厂商规则 + 临时排除叠加生效
+  const scopedExclude = createModelRuleMatcher([{ mode: 'regex', value: '^gpt-' }], ['gpt-5.4']);
+  assert.equal(scopedExclude('gpt-5.4'), false);
+  assert.equal(scopedExclude('gpt-5.3'), true);
+  assert.equal(scopedExclude('claude-sonnet-4-5'), false);
 });
 
 test('hmacHex 同 salt 稳定、不同值不同、截断到 24 位', () => {

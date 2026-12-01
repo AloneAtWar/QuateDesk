@@ -95,6 +95,7 @@ const daysFromNow = (days) => minutesFromNow(days * 24 * 60);
 export const builtinLocalAnalysisDefaults = {
   zai: { enabled: true, modelRules: [{ mode: 'regex', value: '^glm-' }] },
   codex: { enabled: true, modelRules: [{ mode: 'regex', value: '^gpt-' }] },
+  wlb: { enabled: true, modelRules: [{ mode: 'regex', value: '^gpt-' }] },
   'kimi-subscription': { enabled: true, modelRules: [{ mode: 'regex', value: '^(?:k\\d|kimi(?:-|$))' }] },
   deepseek: { enabled: true, modelRules: [{ mode: 'regex', value: '^deepseek(?:-|$)' }] },
   minimax: { enabled: true, modelRules: [{ mode: 'regex', value: '^minimax(?:-|$)' }] },
@@ -115,7 +116,7 @@ export const providerCatalog = [
   // Kimi 渠道（kimi-subscription）双登录：扫码登录含月订阅额度；API Key 登录只有 5 小时 / 7 天（无月额度）
   { id: 'zai', name: 'Z.ai', legalName: 'Z.ai / 智谱', monogram: 'Z', tone: 'violet', adapter: 'zai', logo: './logos/zai.svg', website: 'https://bigmodel.cn/', localAnalysis: localAnalysisDefault('zai') },
   { id: 'deepseek', name: 'DeepSeek', legalName: 'DeepSeek API', monogram: 'D', tone: 'blue', adapter: 'deepseek', logo: './logos/deepseek.png', website: 'https://www.deepseek.com/', localAnalysis: localAnalysisDefault('deepseek') },
-  { id: 'wlb', name: 'wlbclub', legalName: 'wlbclub', monogram: 'W', tone: 'coral', adapter: 'wlb', website: 'https://www.wlbclub.com/' },
+  { id: 'wlb', name: 'wlbclub', legalName: 'wlbclub', monogram: 'W', tone: 'coral', adapter: 'wlb', website: 'https://www.wlbclub.com/', localAnalysis: localAnalysisDefault('wlb') },
   { id: 'grok', name: 'Grok', legalName: 'xAI Grok', monogram: 'G', tone: 'slate', adapter: 'grok', logo: './logos/grok.png', website: 'https://grok.com/', localAnalysis: localAnalysisDefault('grok') },
   { id: 'grokbot', name: 'Grok Bot', legalName: 'xAI Grok Bot', monogram: 'G', tone: 'slate', adapter: 'grokbot', logo: './logos/grokbot.png', website: 'https://x.ai/bot' },
   { id: 'minimax', name: 'MiniMax', legalName: 'MiniMax Coding Plan', monogram: 'M', tone: 'mint', adapter: 'minimax', logo: './logos/minimax.svg', website: 'https://platform.minimaxi.com', localAnalysis: localAnalysisDefault('minimax') },

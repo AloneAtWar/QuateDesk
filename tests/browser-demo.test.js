@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createDemoBridge } from '../src/demo/bridge.js';
 import { accountCountSnapshot } from '../src/demo/account-scenarios.js';
+import { builtinLocalAnalysisDefaults, providerCatalog } from '../src/data.js';
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require('node:sqlite');
@@ -104,6 +105,20 @@ test('channel, model, range and merge filters preserve totals', async () => {
   assert.equal(sum(recent.models), sum(full.days.slice(-7)));
   const regex = await bridge.getLocalCliUsageSummary({ ...query, modelRules: [{ mode: 'regex', value: '^gpt-' }] });
   assert.ok(regex.matchedModels.every((model) => model.key.startsWith('gpt-')));
+  const excludedTarget = first.canonical;
+  const withoutFirst = await bridge.getLocalCliUsageSummary({ ...query, excludedModels: [excludedTarget] });
+  assert.equal(withoutFirst.summary.totalTokens, sum(snapshot.localUsage.rows.filter((row) => row.canonical !== excludedTarget)));
+  assert.ok(withoutFirst.availableModels.some((model) => model.key === excludedTarget));
+  const modelsWithoutFirst = await bridge.getLocalCliUsageModels({ ...query, scope: { kind: 'range', days: 0 }, excludedModels: [excludedTarget] });
+  assert.equal(sum(modelsWithoutFirst.models), withoutFirst.summary.totalTokens);
+  assert.ok(modelsWithoutFirst.models.every((row) => row.modelKey !== excludedTarget));
+});
+
+test('wlbclub defaults to the same local model matching rules as codex', () => {
+  assert.deepEqual(builtinLocalAnalysisDefaults.wlb, builtinLocalAnalysisDefaults.codex);
+  const wlbProvider = providerCatalog.find((provider) => provider.id === 'wlb');
+  const codexProvider = providerCatalog.find((provider) => provider.id === 'codex');
+  assert.deepEqual(wlbProvider?.localAnalysis, codexProvider?.localAnalysis);
 });
 
 test('future preview dates keep the same values and relative reset times without changing Date', async () => {

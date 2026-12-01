@@ -44,6 +44,8 @@ const modelDisplayName = (model) => {
 
 const MAX_MODEL_RULES = 20;
 const MAX_MODEL_RULE_LENGTH = 160;
+const MAX_EXCLUDED_MODELS = 200;
+const UNKNOWN_MODEL_FILTER_KEY = '__unknown__';
 
 // IPC 与存储层共用同一套模型规则语义：精确匹配先走 canonicalModelKey，
 // 正则表达式则直接匹配规范化后的 key，并统一忽略大小写。null 表示不筛选；
@@ -68,18 +70,49 @@ const normalizeModelRules = (rules) => {
   });
 };
 
-const createModelRuleMatcher = (rules) => {
+// 界面级临时排除模型列表：null 表示不排除；普通模型名走 canonicalModelKey，
+// 未知模型（__unknown__ 或 unknown@<agent>）统一归一为 __unknown__ 并去重。
+const normalizeExcludedModels = (excluded) => {
+  if (excluded === undefined || excluded === null) return null;
+  if (!Array.isArray(excluded)) throw new TypeError('排除模型列表必须是数组');
+  if (excluded.length > MAX_EXCLUDED_MODELS) throw new TypeError(`排除模型最多 ${MAX_EXCLUDED_MODELS} 个`);
+  const unique = new Set();
+  for (const item of excluded) {
+    if (typeof item !== 'string') throw new TypeError('排除模型名必须是字符串');
+    const trimmed = item.trim();
+    if (!trimmed) throw new TypeError('排除模型名不能为空');
+    if (trimmed.length > MAX_MODEL_RULE_LENGTH) throw new TypeError(`排除模型名最多 ${MAX_MODEL_RULE_LENGTH} 个字符`);
+    if (trimmed === UNKNOWN_MODEL_FILTER_KEY || /^unknown@/i.test(trimmed)) {
+      unique.add(UNKNOWN_MODEL_FILTER_KEY);
+      continue;
+    }
+    const key = canonicalModelKey(trimmed);
+    if (!key) throw new TypeError('排除模型名无效');
+    unique.add(key);
+  }
+  return unique.size ? [...unique] : null;
+};
+
+const createModelRuleMatcher = (rules, excludedModels = null) => {
   const normalized = normalizeModelRules(rules);
-  if (normalized === null) return () => true;
-  const matchers = normalized.map((rule) => rule.mode === 'exact'
-    ? (key) => key === rule.value
-    : (() => {
-        const expression = new RegExp(rule.value, 'i');
-        return (key) => expression.test(key);
-      })());
+  const excluded = normalizeExcludedModels(excludedModels);
+  const excludedSet = excluded ? new Set(excluded) : null;
+  const excludeUnknown = excludedSet ? excludedSet.has(UNKNOWN_MODEL_FILTER_KEY) : false;
+  if (normalized === null && !excludedSet) return () => true;
+  const matchers = normalized === null
+    ? null
+    : normalized.map((rule) => rule.mode === 'exact'
+      ? (key) => key === rule.value
+      : (() => {
+          const expression = new RegExp(rule.value, 'i');
+          return (key) => expression.test(key);
+        })());
   return (canonicalKey, rawModel = null) => {
     const key = canonicalModelKey(canonicalKey || rawModel);
-    return Boolean(key && matchers.some((matches) => matches(key)));
+    if (matchers !== null && !(key && matchers.some((matches) => matches(key)))) return false;
+    if (!excludedSet) return true;
+    if (!key) return !excludeUnknown;
+    return !excludedSet.has(key);
   };
 };
 
@@ -240,7 +273,10 @@ module.exports = {
   modelDisplayName,
   MAX_MODEL_RULES,
   MAX_MODEL_RULE_LENGTH,
+  MAX_EXCLUDED_MODELS,
+  UNKNOWN_MODEL_FILTER_KEY,
   normalizeModelRules,
+  normalizeExcludedModels,
   createModelRuleMatcher,
   hmacHex,
   projectLabelFromPath,

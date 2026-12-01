@@ -2,7 +2,8 @@
 // 列为 模型 / Token 用量 / 缓存命中率 / 占比;缓存命中率 = 缓存读取 /(新输入+缓存读取+缓存写入),
 // 该渠道不提供缓存字段时显示 —。合并开关只改变分组,不改变每行数值,条宽不按合并归一化。
 import { useMemo } from 'react';
-import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalPercent, localAgentsLine } from './local-cli-usage-format';
+import { RotateCcw, X } from 'lucide-react';
+import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalPercent, localAgentsLine, toModelFilterKey } from './local-cli-usage-format';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import RangeSelect from './RangeSelect';
 
@@ -23,7 +24,7 @@ const cacheHitRatio = (row) => {
   return (row.cacheReadTokens || 0) / base;
 };
 
-export default function LocalUsageModelBreakdown({ report, loading, error, rangeValue, onRangeChange, fixedRangeLabel = null, canMergeModels, mergeSameModels, onToggleMerge, sources, selectedAgent }) {
+export default function LocalUsageModelBreakdown({ report, loading, error, rangeValue, onRangeChange, fixedRangeLabel = null, canMergeModels, mergeSameModels, onToggleMerge, sources, selectedAgent, onExcludeModel, excludedCount = 0, onResetExcluded }) {
   const agentNames = useMemo(() => Object.fromEntries((sources || []).map((source) => [source.agent, source.displayName])), [sources]);
   const models = report?.models || [];
   // 全部渠道 + 开启合并,或已指定单个渠道时,行内不再标注 CLI 来源
@@ -32,8 +33,9 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
   const maxTotal = useMemo(() => models.reduce((max, row) => Math.max(max, row.totalTokens), 0), [models]);
   const periodTotal = useMemo(() => models.reduce((sum, row) => sum + (Number(row.totalTokens) || 0), 0), [models]);
   const rangeTitle = report?.range?.start ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token · ${report.range.start} 至 ${report.range.end}` : (models.length ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token` : undefined);
+  const removable = typeof onExcludeModel === 'function';
 
-  return <div className="local-cli-models-view">
+  return <div className={`local-cli-models-view${removable ? ' removable' : ''}`}>
     <div className="local-cli-model-toolbar">
       <span className="local-cli-range-total" title={rangeTitle}>
         周期总计： <b>{models.length ? formatLocalTokensCompact(periodTotal) : '—'}</b> Token
@@ -49,11 +51,17 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
         <span className="col-usage">Token 用量</span>
         <span className="col-cache">缓存命中率</span>
         <span className="col-share">占比</span>
+        {removable && <span className="col-action" />}
       </div>
       <div className="local-cli-model-list" tabIndex={0} aria-label="模型列表,纵向滚动">
         {loading && !models.length ? <div className="local-cli-models-hint block">正在读取模型数据…</div>
           : error && !models.length ? <div className="local-cli-models-hint block error">{error}</div>
-            : !models.length ? <div className="local-cli-models-hint block">这个范围没有本机用量记录</div>
+            : !models.length ? <div className="local-cli-models-hint block">
+              <div>
+                <div>{excludedCount > 0 ? `当前范围没有剩余模型记录（已临时排除 ${excludedCount} 个模型）` : '这个范围没有本机用量记录'}</div>
+                {excludedCount > 0 && onResetExcluded && <button type="button" className="outline-button local-cli-restore-inline" onClick={onResetExcluded}><RotateCcw size={12} /> 恢复全部模型</button>}
+              </div>
+            </div>
               : models.map((row) => {
                 const agentsLine = localAgentsLine(row.agents, agentNames);
                 const fullAgents = row.agents.map((id) => agentNames[id] || id).join(' + ');
@@ -79,6 +87,15 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
                   </div>
                   <div className="col-cache">{ratio === null ? '—' : formatLocalPercent(ratio)}</div>
                   <div className="col-share">{formatLocalPercent(row.share)}</div>
+                  {removable && <div className="col-action">
+                    <button
+                      type="button"
+                      className="local-cli-model-row-remove"
+                      title={`从当前界面移除 ${row.displayName}（仅本次查看生效）`}
+                      aria-label={`从当前界面移除 ${row.displayName}`}
+                      onClick={(event) => { event.stopPropagation(); onExcludeModel(toModelFilterKey(row.modelKey)); }}
+                    ><X size={11} /></button>
+                  </div>}
                 </div>;
               })}
       </div>

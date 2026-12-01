@@ -269,4 +269,48 @@ test('facade 参数校验:非法 agent/timezone/scope/days 直接拒绝', () => 
   assert.deepEqual(okAll.scope, { kind: 'range', days: 0 });
   const scopedModels = CliUsageService.normalizeModelsQuery({ agent: 'all', timezone: 'UTC', scope: { kind: 'range', days: 30 }, modelRules: [{ mode: 'exact', value: 'OpenAI/GPT-5.6-Sol' }] });
   assert.deepEqual(scopedModels.modelRules, [{ mode: 'exact', value: 'gpt-5.6-sol' }]);
+  const withExcluded = CliUsageService.normalizeSummaryQuery({ agent: 'all', timezone: 'UTC', excludedModels: ['OpenAI/GPT-5.4', 'unknown@codex'] });
+  assert.deepEqual(withExcluded.excludedModels, ['gpt-5.4', '__unknown__']);
+  assert.throws(() => CliUsageService.normalizeModelsQuery({ agent: 'all', timezone: 'UTC', scope: { kind: 'range', days: 30 }, excludedModels: 'bad' }));
+});
+
+test('excludedModels 仅在本次查询生效:不删数据,保留 availableModels 供恢复', () => {
+  const { store } = createStore();
+  seedBase(store);
+  const endDate = new Date(now).toISOString().slice(0, 10);
+
+  // 全局页:排除 claude-sonnet-4-5 后,只剩 glm-4.7(400) + 未知模型(400) = 800
+  const globalExcluded = store.summary({ agent: 'all', timezone: 'UTC', endDate, days: 7, excludedModels: ['claude-sonnet-4-5'] });
+  assert.equal(globalExcluded.summary.totalTokens, 800);
+  assert.equal(globalExcluded.days.reduce((sum, day) => sum + day.totalTokens, 0), 800);
+  // availableModels 仍保留被排除的模型与未知模型,以便筛选面板随时恢复
+  assert.deepEqual(
+    globalExcluded.availableModels.map((model) => model.key),
+    ['claude-sonnet-4-5', 'glm-4.7', '__unknown__'],
+  );
+
+  // 同时排除未知模型后,只剩 glm-4.7(400)
+  const alsoUnknown = store.models({
+    agent: 'all', mergeSameModels: true, scope: { kind: 'range', days: 7 }, timezone: 'UTC',
+    excludedModels: ['claude-sonnet-4-5', 'unknown@codex'],
+  });
+  assert.equal(totalOf(alsoUnknown), 400);
+  assert.deepEqual(alsoUnknown.models.map((row) => row.modelKey), ['glm-4.7']);
+
+  // 厂商规则 + 临时排除:matchedModels 剔除已排除项,availableModels 保留原匹配列表
+  const multiRules = [{ mode: 'regex', value: '^(?:claude|glm)-' }];
+  const scopedExcluded = store.summary({
+    agent: 'all', timezone: 'UTC', endDate, days: 7,
+    modelRules: multiRules, excludedModels: ['claude-sonnet-4-5'],
+  });
+  assert.equal(scopedExcluded.summary.totalTokens, 400);
+  assert.deepEqual(scopedExcluded.matchedModels.map((model) => model.key), ['glm-4.7']);
+  assert.deepEqual(scopedExcluded.availableModels.map((model) => model.key), ['claude-sonnet-4-5', 'glm-4.7']);
+  // recordsByAgent 不受临时排除影响,渠道下拉状态保持稳定
+  assert.equal(scopedExcluded.recordsByAgent.claude, 2);
+
+  // 未传 excludedModels 的查询完全不受影响
+  const untouched = store.summary({ agent: 'all', timezone: 'UTC', endDate, days: 7 });
+  assert.equal(untouched.summary.totalTokens, 1400);
+  store.close();
 });

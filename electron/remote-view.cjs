@@ -226,12 +226,19 @@ function claimPairingSession(sessions, body) {
   return payload;
 }
 
-// 本机用量查询参数 → CliUsageService 校验入参;modelRules 以 JSON 查询参数传入
+// 本机用量查询参数 → CliUsageService 校验入参;modelRules / excludedModels 以 JSON 查询参数传入
 const parseModelRulesParam = (url) => {
   const raw = url.searchParams.get('modelRules');
   if (raw == null || raw === '') return undefined;
   if (raw.length > 4096) throw new Error('模型规则过长');
   try { return JSON.parse(raw); } catch { throw new Error('模型规则格式无效'); }
+};
+
+const parseExcludedModelsParam = (url) => {
+  const raw = url.searchParams.get('excludedModels');
+  if (raw == null || raw === '') return undefined;
+  if (raw.length > 8192) throw new Error('排除模型列表过长');
+  try { return JSON.parse(raw); } catch { throw new Error('排除模型列表格式无效'); }
 };
 
 // /api/cli-usage/*：只读镜像桌面端本机用量(聚合计数,不含对话内容)
@@ -253,6 +260,7 @@ function handleCliUsage({ pathname, url, request, response, cliUsage }) {
         timezone: url.searchParams.get('timezone') || '',
         endDate: url.searchParams.get('endDate'),
         modelRules: parseModelRulesParam(url),
+        excludedModels: parseExcludedModelsParam(url),
       });
     } catch (error) { return json(response, 400, { error: 'cli_usage_invalid', message: error.message }); }
     return run(cliUsage.getSummary(query));
@@ -267,6 +275,7 @@ function handleCliUsage({ pathname, url, request, response, cliUsage }) {
         mergeSameModels: url.searchParams.get('merge') !== 'false',
         scope: kind === 'day' ? { kind, date: url.searchParams.get('date') } : kind === 'range' ? { kind, days: url.searchParams.get('days') } : null,
         modelRules: parseModelRulesParam(url),
+        excludedModels: parseExcludedModelsParam(url),
       });
     } catch (error) { return json(response, 400, { error: 'cli_usage_invalid', message: error.message }); }
     return run(cliUsage.getModels(query));

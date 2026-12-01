@@ -2,8 +2,8 @@
 // 热力图结构与官方用量页同口径(组合 provider-heatmap 类),色阶改用
 // log1p + 当前筛选 P95,统计卡沿用相同四项指标语义。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Flame, TrendingUp, Trophy } from 'lucide-react';
-import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalDayLabel, localHeatmapLevel, localHeatmapMax, localAgentsLine } from './local-cli-usage-format';
+import { Bot, Flame, TrendingUp, Trophy, X } from 'lucide-react';
+import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalDayLabel, localHeatmapLevel, localHeatmapMax, localAgentsLine, toModelFilterKey } from './local-cli-usage-format';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import { ResizeHandle, useResizableHeight } from '../resize-handle';
 import { computeHeatmapCells, useHeatmapPan } from '../heatmap-pan';
@@ -15,7 +15,7 @@ const statCard = (key, icon, label, value, title) => (
   </div>
 );
 
-export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate, dayModels, dayModelsLoading, sources, selectedAgent, canMergeModels, mergeSameModels, onToggleMerge, periodMode = false, resizable = true }) {
+export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate, dayModels, dayModelsLoading, sources, selectedAgent, canMergeModels, mergeSameModels, onToggleMerge, periodMode = false, resizable = true, onExcludeModel }) {
   const days = useMemo(() => (summary?.days || []).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(String(day?.date))), [summary]);
   const heatmapRef = useRef(null);
   const wrapRef = useRef(null);
@@ -191,10 +191,20 @@ export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate,
             {dayModelsLoading && !dayModels?.models?.length ? <span className="local-cli-models-hint">正在读取当日模型…</span>
               : !selectedDate || !(dayModels?.models || []).length ? <span className="local-cli-models-hint">这一天没有本机用量记录</span>
                 : dayModels.models.map((model) => <div
-                  key={`${model.modelKey}-${model.agents.join('-')}`} className="local-cli-day-model-card"
+                  key={`${model.modelKey}-${model.agents.join('-')}`} className={`local-cli-day-model-card${onExcludeModel ? ' removable' : ''}`}
                   title={`${model.displayName}${model.rawModels.length > 1 ? `(${model.rawModels.length} 个原始名称)` : ''}\n${hideAgentLabel ? '' : `${localAgentsLine(model.agents, agentNames, 99)} · `}${formatLocalTokensExact(model.totalTokens)} Token`}
                 >
-                  <div className="local-cli-day-model-card-head"><b>{model.displayName}</b>{!hideAgentLabel && <small>{localAgentsLine(model.agents, agentNames)}</small>}</div>
+                  <div className="local-cli-day-model-card-head">
+                    <b>{model.displayName}</b>
+                    {!hideAgentLabel && <small>{localAgentsLine(model.agents, agentNames)}</small>}
+                    {onExcludeModel && <button
+                      type="button"
+                      className="local-cli-day-model-remove"
+                      title={`从当前界面移除 ${model.displayName}（仅本次查看生效）`}
+                      aria-label={`从当前界面移除 ${model.displayName}`}
+                      onClick={(event) => { event.stopPropagation(); onExcludeModel(toModelFilterKey(model.modelKey)); }}
+                    ><X size={10} /></button>}
+                  </div>
                   <em>{formatLocalTokensCompact(model.totalTokens)}</em>
                 </div>)}
           </div>

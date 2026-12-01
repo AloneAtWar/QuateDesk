@@ -80,6 +80,15 @@ export const localHeatmapMax = (days) => (days || []).reduce((max, day) => Math.
 // renderer 派生:是否允许合并(只有全部渠道才有意义)
 export const canMergeModelsFor = (selectedAgent) => selectedAgent === 'all';
 
+// 未知模型过滤键:与主进程 normalize.cjs 保持一致,用于界面级临时排除未知模型
+export const UNKNOWN_MODEL_FILTER_KEY = '__unknown__';
+
+export const toModelFilterKey = (modelKey) => {
+  const raw = String(modelKey || '').trim();
+  if (!raw || raw === UNKNOWN_MODEL_FILTER_KEY || /^unknown@/i.test(raw)) return UNKNOWN_MODEL_FILTER_KEY;
+  return raw.toLowerCase();
+};
+
 // 系统时区(app 内其他日期逻辑均按本机时区展示)
 export const localTimeZone = () => {
   try {

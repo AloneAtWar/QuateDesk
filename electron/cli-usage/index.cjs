@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const {
-  isValidTimeZone, isValidDateString, localDateString, normalizeModelRules,
+  isValidTimeZone, isValidDateString, localDateString, normalizeModelRules, normalizeExcludedModels,
 } = require('./normalize.cjs');
 
 const AGENT_IDS = ['zcode', 'kimi', 'claude', 'codex', 'copilot', 'gemini', 'grok', 'opencode', 'openclaw', 'hermes', 'dsh', 'pi', 'workbuddy', 'minimax', 'cherrystudio', 'antigravity'];
@@ -157,7 +157,10 @@ class CliUsageService {
     let modelRules;
     try { modelRules = normalizeModelRules(query.modelRules); }
     catch (error) { throw new CliUsageError(error.message); }
-    return { agent, timezone, endDate, startDate, fromMs: exactFromMs, toMs: exactToMs, modelRules, sourceId: CliUsageService.normalizeSourceId(query.sourceId) };
+    let excludedModels;
+    try { excludedModels = normalizeExcludedModels(query.excludedModels); }
+    catch (error) { throw new CliUsageError(error.message); }
+    return { agent, timezone, endDate, startDate, fromMs: exactFromMs, toMs: exactToMs, modelRules, excludedModels, sourceId: CliUsageService.normalizeSourceId(query.sourceId) };
   }
 
   static normalizeModelsQuery(raw) {
@@ -186,7 +189,10 @@ class CliUsageService {
     let modelRules;
     try { modelRules = normalizeModelRules(query.modelRules); }
     catch (error) { throw new CliUsageError(error.message); }
-    return { agent, timezone, mergeSameModels, scope: normalizedScope, modelRules, sourceId: CliUsageService.normalizeSourceId(query.sourceId) };
+    let excludedModels;
+    try { excludedModels = normalizeExcludedModels(query.excludedModels); }
+    catch (error) { throw new CliUsageError(error.message); }
+    return { agent, timezone, mergeSameModels, scope: normalizedScope, modelRules, excludedModels, sourceId: CliUsageService.normalizeSourceId(query.sourceId) };
   }
 
   static normalizeSourcesQuery(raw) {

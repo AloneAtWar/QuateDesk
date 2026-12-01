@@ -17,6 +17,14 @@ const streaks = (values) => {
 const matchesRules = (row, rules) => rules == null || rules.some((rule) => rule.mode === 'exact'
   ? [row.canonical, row.model].some((name) => name?.toLowerCase() === rule.value.toLowerCase())
   : rule.mode === 'regex' && new RegExp(rule.value, 'i').test(row.canonical || row.model));
+const isExcludedRow = (row, excludedModels) => {
+  if (!Array.isArray(excludedModels) || !excludedModels.length) return false;
+  const key = (row.canonical || '').toLowerCase() || '__unknown__';
+  return excludedModels.some((item) => {
+    const normalized = String(item || '').trim().toLowerCase();
+    return normalized === key || (key === '__unknown__' && normalized.startsWith('unknown@'));
+  });
+};
 
 export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } = {}) {
   const today = dateInZone(now, snapshot.timezone);
@@ -61,7 +69,8 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
   const rowVisible = (row, query) => (!query.sourceId
     || rowSourceId(row) === query.sourceId)
     && (query.sourceId || !archiveState.imported.some((source) => source.sourceId === rowSourceId(row) && source.enabled === false));
-  const filteredRows = (query) => data.localUsage.rows.filter((row) => (!query.agent || query.agent === 'all' || query.agent === row.agent) && rowVisible(row, query) && matchesRules(row, query.modelRules));
+  const ruleMatchedRows = (query) => data.localUsage.rows.filter((row) => (!query.agent || query.agent === 'all' || query.agent === row.agent) && rowVisible(row, query) && matchesRules(row, query.modelRules));
+  const filteredRows = (query) => ruleMatchedRows(query).filter((row) => !isExcludedRow(row, query.excludedModels));
   const sourceScopedSources = (query) => clone(data.localUsage.sources.map((source) => ({
     ...source,
     records: query.sourceId
@@ -73,6 +82,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
   const summary = (query = {}) => {
     const end = query.endDate || today;
     const start = query.startDate || addDays(end, 1 - (query.days || 365));
+    const rowsByRule = ruleMatchedRows(query);
     const rowsAll = filteredRows(query);
     // 显式日期区间(浪费周期 → 本机用量):累计口径随区间收敛
     const rows = query.startDate ? rowsAll.filter((row) => row.date >= start && row.date <= end) : rowsAll;
@@ -90,10 +100,19 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     const totals = dayRows.reduce((total, row) => { addTokens(total, row); return total; }, emptyTokens());
     const counts = streaks(dayRows.map((day) => day.totalTokens));
     const cacheBase = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens;
+    const availableModels = [...new Map(rowsByRule.map((row) => {
+      const key = row.canonical || '__unknown__';
+      return [key, { key, displayName: row.canonical ? row.model : '未知模型' }];
+    })).values()].sort((left, right) => {
+      if (left.key === '__unknown__') return 1;
+      if (right.key === '__unknown__') return -1;
+      return left.displayName.localeCompare(right.displayName, 'zh-Hans-CN');
+    });
     return {
       range: { start, end, timezone: query.timezone || snapshot.timezone }, filter: clone(query),
       matchedModels: query.modelRules == null ? [] : [...new Map(rows.map((row) => [row.canonical, { key: row.canonical, displayName: row.model }])).values()],
-      recordsByAgent: query.modelRules == null ? null : rowsAll.reduce((counts, row) => ({ ...counts, [row.agent]: (counts[row.agent] || 0) + row.requests }), {}),
+      availableModels,
+      recordsByAgent: query.modelRules == null ? null : rowsByRule.reduce((counts, row) => ({ ...counts, [row.agent]: (counts[row.agent] || 0) + row.requests }), {}),
       summary: { ...totals, totalTokens: rows.reduce((sum, row) => sum + row.totalTokens, 0), coverageComplete: rows.every((row) => row.date >= start), peakTokens: Math.max(0, ...dayRows.map((row) => row.totalTokens)), currentStreakDays: counts.current, longestStreakDays: counts.longest, sessions: sessions.size, activeDays: dayRows.filter((row) => row.totalTokens > 0).length, cacheReuseRatio: cacheBase > 0 ? totals.cacheReadTokens / cacheBase : null },
       days: dayRows,
     };

@@ -7,7 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { UsageArchives } = require('./archives.cjs');
 const {
   canonicalModelKey, modelKeyForGrouping, modelDisplayName, hmacHex, projectLabelFromPath,
-  buildDayBoundaries, localDateString, zoneOffsetMs, shiftDateString, computeStreaks, createModelRuleMatcher,
+  buildDayBoundaries, localDateString, zoneOffsetMs, shiftDateString, computeStreaks, createModelRuleMatcher, UNKNOWN_MODEL_FILTER_KEY,
 } = require('./normalize.cjs');
 
 const SCHEMA_VERSION = '4';
@@ -344,14 +344,14 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     return { whereSql: clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '', values };
   }
 
-  earliestEventMs(agentFilter, modelRules = null, sourceId = null, fromMs = null, toMs = null) {
+  earliestEventMs(agentFilter, modelRules = null, sourceId = null, fromMs = null, toMs = null, excludedModels = null) {
     const { table, params } = this.archiveTable(sourceId);
     const { whereSql, values } = this.scopedFilters(params, agentFilter, fromMs, toMs);
-    if (modelRules === null || modelRules === undefined) {
+    if ((modelRules === null || modelRules === undefined) && (!excludedModels || !excludedModels.length)) {
       const row = this.db.prepare(`SELECT MIN(occurred_at_ms) AS earliest FROM ${table}${whereSql}`).get(...values);
       return row?.earliest ? Number(row.earliest) : null;
     }
-    const matchesModel = createModelRuleMatcher(modelRules);
+    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
     const iterator = this.db.prepare(`SELECT occurred_at_ms, model, canonical_model_key FROM ${table}${whereSql} ORDER BY occurred_at_ms`).iterate(...values);
     for (const row of iterator) {
       if (matchesModel(row.canonical_model_key, row.model)) return Number(row.occurred_at_ms);
@@ -359,14 +359,14 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     return null;
   }
 
-  totalTokensAll(agentFilter, modelRules = null, sourceId = null, fromMs = null, toMs = null) {
+  totalTokensAll(agentFilter, modelRules = null, sourceId = null, fromMs = null, toMs = null, excludedModels = null) {
     const { table, params } = this.archiveTable(sourceId);
     const { whereSql, values } = this.scopedFilters(params, agentFilter, fromMs, toMs);
-    if (modelRules === null || modelRules === undefined) {
+    if ((modelRules === null || modelRules === undefined) && (!excludedModels || !excludedModels.length)) {
       const row = this.db.prepare(`SELECT SUM(total_tokens) AS total FROM ${table}${whereSql}`).get(...values);
       return Number(row?.total || 0);
     }
-    const matchesModel = createModelRuleMatcher(modelRules);
+    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
     const iterator = this.db.prepare(`SELECT model, canonical_model_key, total_tokens FROM ${table}${whereSql}`).iterate(...values);
     let total = 0;
     for (const row of iterator) {
@@ -375,10 +375,37 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     return total;
   }
 
-  matchingModels(agentFilter, modelRules, sourceId = null) {
-    if (modelRules === null || modelRules === undefined) return [];
+  // 当前渠道与规则下可供筛选的全部模型（不含临时 excludedModels 剔除），
+  // 供全局页和账号页的模型筛选面板展示与恢复。
+  availableModels(agentFilter, modelRules = null, sourceId = null) {
     const { table, params } = this.archiveTable(sourceId);
     const matchesModel = createModelRuleMatcher(modelRules);
+    const filterByAgent = agentFilter && agentFilter !== 'all';
+    const iterator = filterByAgent
+      ? this.db.prepare(`SELECT canonical_model_key, MIN(model) AS model FROM ${table} WHERE agent = ? GROUP BY canonical_model_key`).iterate(...params, agentFilter)
+      : this.db.prepare(`SELECT canonical_model_key, MIN(model) AS model FROM ${table} GROUP BY canonical_model_key`).iterate(...params);
+    const seen = new Map();
+    for (const row of iterator) {
+      if (!matchesModel(row.canonical_model_key, row.model)) continue;
+      const canonical = canonicalModelKey(row.canonical_model_key || row.model);
+      const key = canonical || UNKNOWN_MODEL_FILTER_KEY;
+      if (seen.has(key)) continue;
+      seen.set(key, {
+        key,
+        displayName: canonical ? modelDisplayName(row.model || row.canonical_model_key) : '未知模型',
+      });
+    }
+    return [...seen.values()].sort((left, right) => {
+      if (left.key === UNKNOWN_MODEL_FILTER_KEY) return 1;
+      if (right.key === UNKNOWN_MODEL_FILTER_KEY) return -1;
+      return left.displayName.localeCompare(right.displayName, 'zh-Hans-CN');
+    });
+  }
+
+  matchingModels(agentFilter, modelRules, sourceId = null, excludedModels = null) {
+    if (modelRules === null || modelRules === undefined) return [];
+    const { table, params } = this.archiveTable(sourceId);
+    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
     const filterByAgent = agentFilter && agentFilter !== 'all';
     const iterator = filterByAgent
       ? this.db.prepare(`SELECT canonical_model_key, MIN(model) AS model FROM ${table} WHERE agent = ? GROUP BY canonical_model_key`).iterate(...params, agentFilter)
@@ -411,7 +438,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
 
   // ---- 聚合:近一年摘要 ---------------------------------------------------
 
-  summary({ agent, timezone, endDate, startDate = null, fromMs = null, toMs = null, days = 365, modelRules = null, sourceId = null }) {
+  summary({ agent, timezone, endDate, startDate = null, fromMs = null, toMs = null, days = 365, modelRules = null, excludedModels = null, sourceId = null }) {
     // endDate 缺省为该时区今天(双保险:facade 的 IPC 层也会先规整);
     // 指定 startDate 时按显式日期区间取天数(浪费周期 → 本机用量视图)
     const effectiveEndDate = endDate || localDateString(timezone);
@@ -439,7 +466,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     let cacheReadTokens = 0;
     let cacheWriteTokens = 0;
     let outputTokens = 0;
-    const matchesModel = createModelRuleMatcher(modelRules);
+    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
     const { table, params: tableParams } = this.archiveTable(sourceId);
 
     const filterByAgent = agent && agent !== 'all';
@@ -480,14 +507,15 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     // 全部已索引历史,若最早事件早于窗口起点,说明只覆盖部分区间
     const totalsFromMs = startDate ? queryFromMs : null;
     const totalsToMs = startDate ? queryToMs : null;
-    const allHistoryTokens = this.totalTokensAll(agent, modelRules, sourceId, totalsFromMs, totalsToMs);
-    const earliest = this.earliestEventMs(agent, modelRules, sourceId, totalsFromMs, totalsToMs);
+    const allHistoryTokens = this.totalTokensAll(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
+    const earliest = this.earliestEventMs(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
 
     return {
       range: { start: boundaries[0].date, end: boundaries[boundaries.length - 1].date, timezone },
-      filter: { agent, timezone, endDate, startDate, fromMs: Number.isSafeInteger(fromMs) ? fromMs : null, toMs: Number.isSafeInteger(toMs) ? toMs : null, modelRules, sourceId: sourceId || null },
+      filter: { agent, timezone, endDate, startDate, fromMs: Number.isSafeInteger(fromMs) ? fromMs : null, toMs: Number.isSafeInteger(toMs) ? toMs : null, modelRules, excludedModels, sourceId: sourceId || null },
       archiveScope: { importedSources: Number(this.db.prepare('SELECT COUNT(*) AS count FROM usage_archive_sources WHERE enabled = 1').get().count) },
-      matchedModels: this.matchingModels(agent, modelRules, sourceId),
+      matchedModels: this.matchingModels(agent, modelRules, sourceId, excludedModels),
+      availableModels: this.availableModels(agent, modelRules, sourceId),
       recordsByAgent: this.matchingRecordsByAgent(modelRules, sourceId),
       summary: {
         totalTokens: allHistoryTokens,
@@ -515,7 +543,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
 
   // ---- 聚合:模型拆分 -----------------------------------------------------
 
-  models({ agent, mergeSameModels, scope, timezone, modelRules = null, sourceId = null }) {
+  models({ agent, mergeSameModels, scope, timezone, modelRules = null, excludedModels = null, sourceId = null }) {
     const filterByAgent = agent && agent !== 'all';
     const effectiveMerge = !filterByAgent && mergeSameModels !== false;
     let startMs;
@@ -552,7 +580,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     }
 
     const groups = new Map();
-    const matchesModel = createModelRuleMatcher(modelRules);
+    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
     const { table, params: tableParams } = this.archiveTable(sourceId);
     const select = filterByAgent
       ? `SELECT agent, session_key, model, canonical_model_key, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, extra_tokens, total_tokens FROM ${table} WHERE agent = ? AND occurred_at_ms >= ? AND occurred_at_ms < ?`
@@ -614,7 +642,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
 
     return {
       range: { start: startDate, end: endDate, timezone },
-      filter: { agent, mergeSameModels, effectiveMergeSameModels: effectiveMerge, scope, modelRules, sourceId: sourceId || null },
+      filter: { agent, mergeSameModels, effectiveMergeSameModels: effectiveMerge, scope, modelRules, excludedModels, sourceId: sourceId || null },
       models: rows,
     };
   }

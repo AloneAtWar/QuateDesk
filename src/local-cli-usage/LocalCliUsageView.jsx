@@ -3,28 +3,35 @@
 // sourceFilter:从用量档案入口进入时只看单个档案;periodFilter:从浪费视图
 // 「查看期间本机消耗」进入时只统计该周期(热力图与模型拆分都随周期收敛)。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Database, Play, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertCircle, Database, Play, RefreshCw, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import useLocalCliUsage from './useLocalCliUsage';
 import ChannelSelect from './ChannelSelect';
 import LocalUsageHeatmap from './LocalUsageHeatmap';
 import LocalUsageModelBreakdown from './LocalUsageModelBreakdown';
-import RelatedModels from './RelatedModels';
+import ModelFilterSelect from './ModelFilterSelect';
+import { TransientToast, useTransientToast } from '../transient-toast';
 import {
-  formatLocalDateTime, localDateStringOf, localTimeZone, canMergeModelsFor,
+  formatLocalDateTime, localDateStringOf, localTimeZone, canMergeModelsFor, toModelFilterKey,
 } from './local-cli-usage-format';
+
+const RELATED_MODELS_HELP = '仅做模型相关匹配，无法与账号相绑定。';
 
 const VIEWS = [
   { key: 'heatmap', label: '热力图' },
   { key: 'models', label: '模型拆分' },
 ];
 
-export default function LocalCliUsageView({ settings, setSettings, onApi, onMetaChange, modelRules, scopeName, embedded = false, sourceFilter = null, onClearSourceFilter, periodFilter = null }) {
+export default function LocalCliUsageView({ settings, setSettings, onApi, onMetaChange, onToast, modelRules, scopeName, embedded = false, sourceFilter = null, onClearSourceFilter, periodFilter = null }) {
   const bridge = window.quotaDesk;
   const timezone = useMemo(() => localTimeZone(), []);
+  const [localToast, setLocalToast] = useTransientToast();
   const [activeView, setActiveView] = useState('heatmap');
   const [selectedAgent, setSelectedAgent] = useState('all');
   const [selectedDate, setSelectedDate] = useState(null);
   const [modelRange, setModelRange] = useState(30);
+  // 界面级临时排除的模型 key 列表:只在当前界面生效,不持久化,不影响全局或其他账户界面
+  const [excludedModels, setExcludedModels] = useState([]);
   const sourceId = sourceFilter?.sourceId || null;
   // 周期过滤:{ fromMs, toMs, label };非法区间视为没有
   const period = periodFilter && Number.isFinite(periodFilter.fromMs) && Number.isFinite(periodFilter.toMs) && periodFilter.fromMs < periodFilter.toMs
@@ -46,10 +53,11 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   const queryModelRules = useMemo(() => (Array.isArray(modelRules)
     ? modelRules.map((rule) => ({ mode: rule.mode, value: rule.value }))
     : undefined), [modelRules]);
+  const queryExcludedModels = useMemo(() => (excludedModels.length ? excludedModels : undefined), [excludedModels]);
   const mergeSameModels = settings?.localCliUsage?.mergeSameModels !== false;
   const canMergeModels = canMergeModelsFor(selectedAgent);
   const sources = sourcesBlock.data || [];
-  const [scopeMeta, setScopeMeta] = useState({ matchedModels: [], recordsByAgent: null });
+  const [scopeMeta, setScopeMeta] = useState({ matchedModels: [], availableModels: [], recordsByAgent: null });
   const agentNames = useMemo(() => Object.fromEntries(sources.map((source) => [source.agent, source.displayName])), [sources]);
   // 厂商上下文按规则命中数判断渠道是否可选;全局页直接使用来源总记录数。
   const channelOptions = useMemo(() => sources.map((source) => ({
@@ -65,6 +73,24 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   const selectedSource = sources.find((source) => source.agent === selectedAgent) || null;
   const enteredRef = useRef(false);
   const scopeKeyRef = useRef(`${sourceId}|${period?.fromMs}|${period?.toMs}`);
+  const rulesKey = useMemo(() => JSON.stringify(queryModelRules || null), [queryModelRules]);
+  const rulesKeyRef = useRef(rulesKey);
+
+  const excludeModel = useCallback((key) => {
+    const normalized = toModelFilterKey(key);
+    setExcludedModels((old) => (old.includes(normalized) ? old : [...old, normalized]));
+  }, []);
+
+  const toggleExcludedModel = useCallback((key) => {
+    const normalized = toModelFilterKey(key);
+    setExcludedModels((old) => (old.includes(normalized)
+      ? old.filter((item) => item !== normalized)
+      : [...old, normalized]));
+  }, []);
+
+  const resetExcludedModels = useCallback(() => {
+    setExcludedModels([]);
+  }, []);
 
   const updateMergeSameModels = useCallback((next) => {
     setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), mergeSameModels: next } }));
@@ -72,22 +98,34 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
 
   // ---- 数据加载 -----------------------------------------------------------
 
-  const loadSummary = useCallback((agent) => {
-    refreshSummary({ agent, timezone, sourceId, ...(periodQuery || {}), ...(queryModelRules ? { modelRules: queryModelRules } : {}) });
-  }, [refreshSummary, timezone, queryModelRules, sourceId, periodQuery]);
+  const loadSummary = useCallback((agent, excluded = queryExcludedModels) => {
+    refreshSummary({
+      agent, timezone, sourceId, ...(periodQuery || {}),
+      ...(queryModelRules ? { modelRules: queryModelRules } : {}),
+      ...(excluded?.length ? { excludedModels: excluded } : {}),
+    });
+  }, [refreshSummary, timezone, queryModelRules, queryExcludedModels, sourceId, periodQuery]);
 
-  const loadDayModels = useCallback((agent, date, merge) => {
+  const loadDayModels = useCallback((agent, date, merge, excluded = queryExcludedModels) => {
     if (!date) return;
-    refreshDayModels({ agent, mergeSameModels: merge && agent === 'all', scope: { kind: 'day', date }, timezone, sourceId, ...(queryModelRules ? { modelRules: queryModelRules } : {}) });
-  }, [refreshDayModels, timezone, queryModelRules, sourceId]);
+    refreshDayModels({
+      agent, mergeSameModels: merge && agent === 'all', scope: { kind: 'day', date }, timezone, sourceId,
+      ...(queryModelRules ? { modelRules: queryModelRules } : {}),
+      ...(excluded?.length ? { excludedModels: excluded } : {}),
+    });
+  }, [refreshDayModels, timezone, queryModelRules, queryExcludedModels, sourceId]);
 
-  const loadRangeModels = useCallback((agent, value, merge) => {
+  const loadRangeModels = useCallback((agent, value, merge, excluded = queryExcludedModels) => {
     // 周期模式下模型拆分固定为该周期(界面不再提供周期选择),含头不含尾
     const scope = period
       ? { kind: 'between', fromMs: period.fromMs, toMs: period.toMs }
       : { kind: 'range', days: typeof value === 'number' ? value : 30 };
-    refreshRangeModels({ agent, mergeSameModels: merge && agent === 'all', scope, timezone, sourceId, ...(queryModelRules ? { modelRules: queryModelRules } : {}) });
-  }, [refreshRangeModels, timezone, queryModelRules, sourceId, period]);
+    refreshRangeModels({
+      agent, mergeSameModels: merge && agent === 'all', scope, timezone, sourceId,
+      ...(queryModelRules ? { modelRules: queryModelRules } : {}),
+      ...(excluded?.length ? { excludedModels: excluded } : {}),
+    });
+  }, [refreshRangeModels, timezone, queryModelRules, queryExcludedModels, sourceId, period]);
 
   // 进入页面:并行读 sources 与缓存 summary;已启用时后台轻量增量,完成后刷新
   useEffect(() => {
@@ -122,10 +160,37 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     else loadDayModels(selectedAgent, selectedDate, mergeSameModels);
   }, [selectedAgent]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 厂商模型规则变更:清空当前界面的临时排除并重查
+  useEffect(() => {
+    if (rulesKeyRef.current === rulesKey) return;
+    rulesKeyRef.current = rulesKey;
+    if (!enteredRef.current) return;
+    if (excludedModels.length) {
+      setExcludedModels([]);
+      return;
+    }
+    loadSummary(selectedAgent, undefined);
+    if (activeView === 'models') loadRangeModels(selectedAgent, modelRange, mergeSameModels, undefined);
+    else loadDayModels(selectedAgent, selectedDate, mergeSameModels, undefined);
+  }, [rulesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 界面级临时排除模型变化:summary 与当前可见的模型数据同步重算
+  const excludedKey = useMemo(() => excludedModels.join('\u0000'), [excludedModels]);
+  const excludedKeyRef = useRef(excludedKey);
+  useEffect(() => {
+    if (excludedKeyRef.current === excludedKey) return;
+    excludedKeyRef.current = excludedKey;
+    if (!enteredRef.current) return;
+    loadSummary(selectedAgent, queryExcludedModels);
+    if (activeView === 'models') loadRangeModels(selectedAgent, modelRange, mergeSameModels, queryExcludedModels);
+    else loadDayModels(selectedAgent, selectedDate, mergeSameModels, queryExcludedModels);
+  }, [excludedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!summaryBlock.data) return;
     setScopeMeta({
       matchedModels: Array.isArray(summaryBlock.data.matchedModels) ? summaryBlock.data.matchedModels : [],
+      availableModels: Array.isArray(summaryBlock.data.availableModels) ? summaryBlock.data.availableModels : [],
       recordsByAgent: summaryBlock.data.recordsByAgent && typeof summaryBlock.data.recordsByAgent === 'object'
         ? summaryBlock.data.recordsByAgent
         : null,
@@ -230,6 +295,10 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     }
     const hasData = (summaryBlock.data?.summary?.activeDays || 0) > 0;
     if (!hasData) {
+      if (excludedModels.length > 0) {
+        return <div className="local-cli-state-card"><Database size={18} /><div><b>已排除当前界面的全部模型</b><small>本次移除仅对当前界面临时生效，不会删除扫描记录或影响其他界面。</small></div>
+          <button type="button" className="outline-button" onClick={resetExcludedModels}><RotateCcw size={13} /> 恢复全部模型</button></div>;
+      }
       return <div className="local-cli-state-card"><Database size={18} /><div><b>{period ? '该期间没有本机用量记录' : sourceFilter ? `档案「${sourceFilter.label}」还没有本机用量记录` : queryModelRules ? `没有找到 ${scopeName || '当前厂商'} 相关的本机用量` : '没有找到可解析的用量记录'}</b><small>{period ? `${period.label} 这段时间没有可统计的 CLI 记录。` : sourceFilter ? '该档案里没有可统计的 Token 记录。' : queryModelRules ? '当前模型规则没有匹配到已扫描的 CLI 记录。' : '已扫描本机 CLI 目录,但没有可统计的 Token 记录;正常使用 CLI 后会自动出现。'}</small></div></div>;
     }
     return activeView === 'heatmap'
@@ -246,6 +315,7 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         onToggleMerge={updateMergeSameModels}
         periodMode={Boolean(period)}
         resizable={!embedded}
+        onExcludeModel={excludeModel}
       />
       : <LocalUsageModelBreakdown
         report={rangeModelsBlock.data}
@@ -259,14 +329,36 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         onToggleMerge={updateMergeSameModels}
         sources={sources}
         selectedAgent={selectedAgent}
+        onExcludeModel={excludeModel}
+        excludedCount={excludedModels.length}
+        onResetExcluded={resetExcludedModels}
       />;
   };
 
   const lastScanned = sources.find((source) => source.lastScannedAt)?.lastScannedAt;
 
+  const showHelpToast = useCallback((message) => {
+    if (!message) return;
+    const payload = { id: Date.now(), ok: true, tone: 'info', message };
+    if (onToast) onToast(payload);
+    else setLocalToast(payload);
+  }, [onToast, setLocalToast]);
+
+  const modelFilterControl = (align) => <ModelFilterSelect
+    models={scopeMeta.availableModels}
+    excludedKeys={excludedModels}
+    onToggle={toggleExcludedModel}
+    onReset={resetExcludedModels}
+    loading={summaryBlock.loading}
+    align={align}
+    helpText={RELATED_MODELS_HELP}
+    onHelpClick={showHelpToast}
+    disabled={!scopeMeta.availableModels.length && !excludedModels.length}
+  />;
+
   return <section className={`${embedded ? '' : 'surface-section '}local-cli-page${embedded ? ' embedded' : ''}`} data-view={activeView}>
     <div className="local-cli-page-head">
-      {embedded ? <RelatedModels models={scopeMeta.matchedModels} loading={summaryBlock.loading} /> : <div className="local-cli-page-title">
+      {embedded ? <div className="local-cli-scope-filter">{modelFilterControl('left')}</div> : <div className="local-cli-page-title">
         <b>本机用量</b>
         <small>{period ? `${period.label} · 本机用量` : sourceFilter ? `仅显示档案「${sourceFilter.label}」的用量 · ${lastScanned ? `最后扫描 ${formatLocalDateTime(lastScanned)}` : '尚未完成扫描'}` : `${summaryBlock.data?.archiveScope?.importedSources > 0 ? `本机 + ${summaryBlock.data.archiveScope.importedSources} 个导入来源 · ` : ''}${lastScanned ? `最后扫描 ${formatLocalDateTime(lastScanned)}` : '尚未完成扫描'}${agentNames[selectedAgent] && selectedAgent !== 'all' ? ` · ${agentNames[selectedAgent]}` : ''}`}</small>
       </div>}
@@ -279,9 +371,11 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         <div className="seg-control local-cli-view-switch" role="tablist" aria-label="本机用量视图">
           {VIEWS.map((view) => <button key={view.key} type="button" role="tab" aria-selected={activeView === view.key} className={activeView === view.key ? 'active' : ''} onClick={() => setActiveView(view.key)}>{view.label}</button>)}
         </div>
+        {!embedded && modelFilterControl('right')}
         <ChannelSelect value={selectedAgent} options={channelOptions} onChange={setSelectedAgent} />
       </div>
     </div>
     {body()}
+    {!onToast && localToast && createPortal(<TransientToast toast={localToast} />, document.body)}
   </section>;
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check } from 'lucide-react';
+import { AlertCircle, Check, Info } from 'lucide-react';
 export { accountRefreshFeedback } from './refresh-feedback';
 
 export function useTransientToast() {
@@ -14,8 +14,9 @@ export function useTransientToast() {
 
 export function TransientToast({ toast }) {
   if (!toast) return null;
-  return <div key={toast.id} className={`toast ${toast.ok ? 'ok' : 'fail'}`} role="status" aria-live="polite" aria-atomic="true">
-    {toast.ok ? <Check size={16} aria-hidden="true" /> : <AlertCircle size={16} aria-hidden="true" />}
+  const tone = toast.tone || (toast.ok ? 'ok' : 'fail');
+  return <div key={toast.id} className={`toast ${tone}`} role="status" aria-live="polite" aria-atomic="true">
+    {tone === 'info' ? <Info size={16} aria-hidden="true" /> : tone === 'ok' ? <Check size={16} aria-hidden="true" /> : <AlertCircle size={16} aria-hidden="true" />}
     <span>{toast.message}</span>
   </div>;
 }
