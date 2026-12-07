@@ -2,6 +2,24 @@
 
 Quota Desk 的版本更新记录。
 
+## [0.9.7] - 2026-12-07
+
+### 新增
+
+- 账号编辑可以更换 API Key / 凭据：原先 `apiKey` 变量字段创建后即锁死（标「创建后不可修改」、提示「如需更换请删除账号后重新添加」），非脚本厂商也只给一句「凭据创建后不可修改」，现在两处都改为可编辑，留空保留原值。一旦填入新 Key，保存按钮上方会出现警示条并要求勾选确认后才能保存——提示新 Key 若与原账号不是同一个账号，额度与历史数据可能错乱，这种情况建议停用当前账号另建新账号而不是直接覆盖；再次修改会自动重置勾选、要求重新确认。CLI 登录快照、mimo 的 Cookie 快照等不读账号凭据的渠道不出该字段；Antigravity 手动添加的账号单独说明登录态来自本机桌面版；Kimi API Key 账号（无扫码快照）的 Key 就存在凭据里，同样可以改。
+- 渲染异常兜底：内容区与应用根（远程页根同样包住）加上 ErrorBoundary，子视图渲染抛错时只把出错的那块换成带「重试 / 重新加载界面」的兜底卡，不再因 React 卸载整棵树导致整页空白。
+
+### 修复
+
+- 新装首次启动会正常弹出引导向导：判定 effect 靠 hydrated ref 判断数据是否加载完成，但依赖只有 onboarded 与账号数，新装机水合前后两者都是 false / 0，effect 不会在水合后重跑，`setOnboardOpen(true)` 永远走不到；改为依赖同步的 isHydrated state。
+- 本机用量首卡点击「开始扫描」后不再整页空白：`showHelpToast` 的 useCallback 写在两个提前 return 之后，首卡状态下渲染走不到它，点击后 enabled 翻转跳过提前 return 多出一个 hook，React 抛「Rendered more hooks than during the previous render」并卸载整棵树；把该 hook 挪到提前 return 之前。
+- 本机用量「有记录但未开启」时补上开启入口：v0.9.6 上点过「开始扫描」的用户若崩溃时 enabled 没落盘而扫描已写库，升级后直接进主视图却没有后台增量、刷新也不重扫；主视图加一条「未开启」提示条作为开启入口，并把首次扫描进行中的「没有找到可解析的用量记录」换成扫描进度态。
+- 保存凭据失败时给出原因：凭据写入失败原先会中断整个保存且界面毫无反应，现在弹窗内显示「保存失败 · 原因」。
+
+### 开发
+
+- 接入 ESLint 与 eslint-plugin-react-hooks（新增 `npm run lint`，只开 rules-of-hooks 报错、exhaustive-deps 告警）——rules-of-hooks 能在 lint 阶段拦住「hook 写在提前 return 之后」这类会让 React 卸载整棵树的写法；当前 0 error，存量 22 条 exhaustive-deps 告警。
+
 ## [0.9.6] - 2026-12-01
 
 ### 新增
