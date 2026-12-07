@@ -1200,6 +1200,13 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .local-cli-intro-copy small { color: var(--muted); font-size: 12px; line-height: 1.65; }
 .local-cli-intro-card .primary-button { margin-top: 4px; }
 
+/* 「未开启」提示条:有记录但 enabled 为 false 时页面不再显示首卡,这条就是唯一的开启入口;
+   点击后 enabled 翻为 true,整条消失 */
+.local-cli-disabled-notice { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 6px 8px 6px 10px; border: 1px solid var(--line-inner); border-radius: 8px; background: var(--surface-2); }
+.local-cli-disabled-notice > svg { flex: 0 0 auto; color: var(--green-deep); }
+.local-cli-disabled-notice > span { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.local-cli-disabled-notice > .primary-button { flex: 0 0 auto; padding: 5px 9px; font-size: 10.5px; }
+
 /* 统计卡:组合 provider-stat 复用官方用量页的卡片视觉 */
 .local-cli-stats { margin-bottom: 6px; }
 .local-cli-stat.tokens .stat-icon { color: var(--cyan); background: color-mix(in srgb, var(--cyan) 15%, transparent); }
@@ -2108,7 +2115,7 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 .provider-heatmap-scroll, .waste-scroll, .adapter-config, .rule-editor,
 .copilot-code-frame, .remote-pair-code, .provider-day-card, .chart-detail,
 .usage-archive-card, .onboard-scan-row, .kimi-entry-option, .kimi-qr-ok,
-.local-cli-state-card, .local-cli-intro-card, .remote-settings-card,
+.local-cli-state-card, .local-cli-intro-card, .local-cli-disabled-notice, .remote-settings-card,
 .remote-settings-rule, .remote-paired-devices, .remote-setting-share,
 .import-tile, .onboard-import-blocked, .onboard-cell, .runtime-band {
   box-shadow: inset 0 1px 0 var(--edge-hi);
