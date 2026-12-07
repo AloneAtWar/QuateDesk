@@ -10,6 +10,7 @@
   "repository": "github:AloneAtWar/QuateDesk",
   "scripts": {
     "test": "node --test",
+    "lint": "eslint src",
     "dev": "vite",
     "dev:demo": "vite --host 127.0.0.1",
     "demo:capture": "node scripts/capture-browser-demo.cjs",
@@ -37,7 +38,9 @@
   },
   "devDependencies": {
     "electron": "latest",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1"
   },
   "build": {
     "appId": "com.quotadesk.app",
