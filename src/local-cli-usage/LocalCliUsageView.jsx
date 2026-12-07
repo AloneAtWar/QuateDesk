@@ -255,6 +255,16 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     loadSummary(selectedAgent);
   };
 
+  // 相关模型「帮助」提示:嵌入厂商详情时走账号页的 toast,全局页用本页的局部 toast。
+  // 必须留在下方两个提前 return 之前:hook 数量在首卡与主视图之间变化会让 React
+  // 抛「Rendered more hooks than during the previous render」并卸载整棵树(整页空白)
+  const showHelpToast = useCallback((message) => {
+    if (!message) return;
+    const payload = { id: Date.now(), ok: true, tone: 'info', message };
+    if (onToast) onToast(payload);
+    else setLocalToast(payload);
+  }, [onToast, setLocalToast]);
+
   // ---- 渲染 ---------------------------------------------------------------
 
   if (!bridge?.getLocalCliUsageSources) {
@@ -336,13 +346,6 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   };
 
   const lastScanned = sources.find((source) => source.lastScannedAt)?.lastScannedAt;
-
-  const showHelpToast = useCallback((message) => {
-    if (!message) return;
-    const payload = { id: Date.now(), ok: true, tone: 'info', message };
-    if (onToast) onToast(payload);
-    else setLocalToast(payload);
-  }, [onToast, setLocalToast]);
 
   const modelFilterControl = (align) => <ModelFilterSelect
     models={scopeMeta.availableModels}
