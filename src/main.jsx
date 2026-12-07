@@ -4559,6 +4559,8 @@ function App() {
   const [testResults, setTestResults] = useState({});
   const [tick, setTick] = useState(0);
   const hydrated = useRef(!bridge);
+  // ref 的变化不会触发重渲染：首次引导的判定 effect 要在数据加载完成时再跑一次，所以同步存一份 state
+  const [isHydrated, setIsHydrated] = useState(!bridge);
   const lastSaved = useRef('');
 
   const serializableState = (next = {}) => ({
@@ -4590,6 +4592,7 @@ function App() {
         await bridge.saveState(initial);
       }
       hydrated.current = true;
+      setIsHydrated(true);
     }).catch((error) => setDesktopError(error.message));
     unsubscribe = bridge.onStateUpdated(applyState);
     return () => { active = false; unsubscribe?.(); };
@@ -4854,11 +4857,11 @@ function App() {
   // ?onboard=1 可强制打开向导（预览 / 截图 / 调试）
   const [onboardOpen, setOnboardOpen] = useState(() => new URLSearchParams(window.location.search).get('onboard') === '1');
   useEffect(() => {
-    if (!hydrated.current) return;
+    if (!isHydrated) return;
     if (settings.onboarded) return;
     if (accounts.length > 0) { setSettings((old) => ({ ...old, onboarded: true })); return; }
     setOnboardOpen(true);
-  }, [settings.onboarded, accounts.length]);
+  }, [isHydrated, settings.onboarded, accounts.length]);
   const finishOnboarding = () => {
     setSettings((old) => ({ ...old, onboarded: true }));
     setOnboardOpen(false);
