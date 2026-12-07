@@ -8,6 +8,7 @@ import { useBoardPullRefresh } from './use-board-pull-refresh';
 import { BoardPullRefreshIndicator } from './board-pull-refresh-indicator';
 import { accountRefreshFeedback, TransientToast, useTransientToast } from './transient-toast';
 import { MAIN_VIEW_ITEMS, ViewMenu } from './view-menu';
+import ErrorBoundary from './error-boundary';
 import { initialAccounts, providerCatalog } from './data';
 import { isCycleWindowKey } from './waste-statistics';
 import './styles.css';
@@ -444,4 +445,4 @@ function App() {
 }
 
 const root = document.getElementById('remote-root');
-if (root) createRoot(root).render(<App />);
+if (root) createRoot(root).render(<ErrorBoundary page><App /></ErrorBoundary>);
