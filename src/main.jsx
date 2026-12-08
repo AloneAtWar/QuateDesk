@@ -3667,6 +3667,8 @@ function MimoBrowserLoginPanel({ mode = 'import', reloginAccount = null, onExit,
   const [code, setCode] = useState('');
   const [display, setDisplay] = useState('');
   const [importing, setImporting] = useState(false);
+  const flowIdRef = useRef('');
+  const codeRef = useRef('');
   const [draft, setDraft] = useState(() => mode === 'relogin'
     ? { name: reloginAccount?.name || 'Xiaomi MiMo', tags: (reloginAccount?.tags || []).join(', ') }
     : { name: 'Xiaomi MiMo', tags: '' });
@@ -3677,7 +3679,12 @@ function MimoBrowserLoginPanel({ mode = 'import', reloginAccount = null, onExit,
   onImportedRef.current = onImported;
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-  const start = async () => {
+  const start = useCallback(async () => {
+    const previousFlowId = flowIdRef.current;
+    if (previousFlowId) bridge?.cancelMimoLogin?.(previousFlowId, codeRef.current)?.catch(() => {});
+    const flowId = globalThis.crypto?.randomUUID?.() || `mimo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    flowIdRef.current = flowId;
+    codeRef.current = '';
     importingRef.current = false;
     setImporting(false);
     setPhase('login');
@@ -3686,17 +3693,32 @@ function MimoBrowserLoginPanel({ mode = 'import', reloginAccount = null, onExit,
     setCode('');
     setDisplay('');
     try {
-      const result = await bridge?.startMimoLogin?.();
+      const result = await bridge?.startMimoLogin?.(flowId);
+      if (flowIdRef.current !== flowId) {
+        if (result?.code) bridge?.cancelMimoLogin?.(flowId, result.code)?.catch(() => {});
+        return;
+      }
       if (!result || result.cancelled || !result.code) { setStatus('cancelled'); return; }
+      codeRef.current = result.code;
       setCode(result.code);
       setDisplay(result.display || '');
       setPhase('configure');
     } catch (startError) {
+      if (flowIdRef.current !== flowId) return;
       setStatus('error');
       setMessage(startError.message || '登录失败，请重试');
     }
-  };
-  useEffect(() => { start(); }, []);
+  }, [bridge]);
+  useEffect(() => {
+    start();
+    return () => {
+      const flowId = flowIdRef.current;
+      const code = codeRef.current;
+      flowIdRef.current = '';
+      codeRef.current = '';
+      if (flowId) bridge?.cancelMimoLogin?.(flowId, code)?.catch(() => {});
+    };
+  }, [bridge, start]);
   const confirm = () => {
     if (importingRef.current || phase !== 'configure' || !code) return;
     importingRef.current = true;
@@ -3737,7 +3759,7 @@ function MimoBrowserLoginPanel({ mode = 'import', reloginAccount = null, onExit,
     {phase === 'login'
       ? <div className="kimi-qr-stage">
         <div className={`kimi-qr-frame ${status === 'error' || status === 'cancelled' ? 'stale' : ''}`}>
-          <div className="kimi-qr-placeholder"><Globe size={16} className={status === 'pending' ? 'spinning' : ''} /></div>
+          <div className="kimi-qr-placeholder mimo-login-placeholder"><Globe size={16} className={status === 'pending' ? 'spinning' : ''} /></div>
           {(status === 'cancelled' || status === 'error') && (
             <button type="button" className="kimi-qr-refresh" title="重试" aria-label="重试" onClick={start}><RefreshCw size={22} /></button>
           )}

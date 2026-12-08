@@ -1801,15 +1801,15 @@ const fetchMinimaxUsage = async (fetcher, options = {}) => {
 };
 // ── Xiaomi MiMo Token Plan（小米 Token Plan 套餐额度） ─────────────────────
 // MiMo 开放平台没有 API Key 可用的额度接口（官方与社区均确认），额度只在网页
-// 控制台展示：platform.xiaomimimo.com/api/v1 下的内部接口，鉴权走小米账号
-// OAuth 的会话 Cookie（api-platform_serviceToken 等，官方 Cookie 政策标注
-// 24 小时有效期），而不是 tp-xxx API Key。登录走标准小米通行证 SSO：
-// /api/v1/genLoginUrl → account.xiaomi.com/pass/serviceLogin?sid=api-platform
-// → 登录成功经 /sts 回调换发平台会话 Cookie。接口形状参考
-// Javis603/token-monitor 的 src/shared/providers/mimo/limits.js 与
-// cc-switch issue #2488 的社区抓包。
-const MIMO_PLATFORM_ORIGIN = 'https://platform.xiaomimimo.com';
-const MIMO_API_BASE = `${MIMO_PLATFORM_ORIGIN}/api/v1`;
+// 控制台展示：mimo.mi.com/platform/api/v1 下的内部接口，鉴权走小米账号
+// OAuth 的会话 Cookie（官方 Cookie 政策标注 24 小时有效期），而不是 tp-xxx API Key。
+// 登录走标准小米通行证 SSO：/platform/api/v1/genLoginUrl → account.xiaomi.com
+// → 登录成功经 /sts 回调换发平台会话 Cookie。旧 platform.xiaomimimo.com 仅保留
+// 跳转兼容，不再作为请求起点。接口形状参考 Javis603/token-monitor 的
+// src/shared/providers/mimo/limits.js 与 cc-switch issue #2488 的社区抓包。
+const MIMO_PLATFORM_ORIGIN = 'https://mimo.mi.com';
+const MIMO_CONSOLE_URL = `${MIMO_PLATFORM_ORIGIN}/platform/console/plan-manage`;
+const MIMO_API_BASE = `${MIMO_PLATFORM_ORIGIN}/platform/api/v1`;
 const MIMO_LABEL = 'MiMo 平台';
 const MIMO_AUTH_EXPIRED_MESSAGE = 'MiMo 官方账号登录已失效，请重新连接';
 const MIMO_TIMEZONE_OFFSET_SEC = 8 * 60 * 60;
@@ -1817,12 +1817,9 @@ const MIMO_TIMEZONE_OFFSET_SEC = 8 * 60 * 60;
 // 有效，是会话过期后静默续期的关键——登录窗口重放 genLoginUrl 时，通行证
 // 仍在即可无感换发新会话，无需用户再输密码。
 const MIMO_SESSION_COOKIE_TTL_MS = 24 * 60 * 60 * 1000;
-// 登录链路允许跳转的主机：MiMo 平台 + 小米通行证（国际账号走 i.account）
-const MIMO_LOGIN_HOSTS = new Set([
-  'platform.xiaomimimo.com',
-  'account.xiaomi.com',
-  'i.account.xiaomi.com',
-]);
+const MIMO_PLATFORM_HOSTS = new Set(['mimo.mi.com', 'platform.xiaomimimo.com']);
+const MIMO_PASSPORT_HOSTS = new Set(['account.xiaomi.com', 'i.account.xiaomi.com']);
+const MIMO_LOGIN_HOSTS = new Set([...MIMO_PLATFORM_HOSTS, ...MIMO_PASSPORT_HOSTS]);
 // 官方账号登录态在加密存储里的变量名（与 main.cjs 的 PROVIDER_USAGE_AUTH_KEY 同源）
 const PROVIDER_USAGE_AUTH_KEY = 'providerUsageAuth';
 
@@ -1837,19 +1834,20 @@ const isAllowedMimoLoginUrl = (rawUrl) => {
   } catch { return false; }
 };
 
-// 捕获/恢复的 Cookie 域：平台会话（.platform.xiaomimimo.com / .xiaomimimo.com）
-// 加小米通行证（account.xiaomi.com / .xiaomi.com）。通行证 Cookie 只在本机
+// 捕获/恢复的 Cookie 域：新旧平台会话加小米通行证。通行证 Cookie 只在本机
 // 加密保存、只随续期窗口发往小米自己的域名，用于 24 小时会话过期后的静默续期。
 const isMimoCookieDomain = (value) => {
   const domain = String(value || '').toLowerCase().replace(/^\./, '');
   return domain === 'xiaomimimo.com' || domain.endsWith('.xiaomimimo.com')
+    || domain === 'mimo.mi.com' || domain.endsWith('.mimo.mi.com')
     || domain === 'xiaomi.com' || domain.endsWith('.xiaomi.com');
 };
 
-// 平台 API 请求只携带 xiaomimimo.com 域的 Cookie；通行证 Cookie 不外发
+// 平台 API 请求只携带平台会话 Cookie；通行证 Cookie 不外发
 const isMimoRequestCookieDomain = (value) => {
   const domain = String(value || '').toLowerCase().replace(/^\./, '');
-  return domain === 'xiaomimimo.com' || domain.endsWith('.xiaomimimo.com');
+  return domain === 'xiaomimimo.com' || domain.endsWith('.xiaomimimo.com')
+    || domain === 'mimo.mi.com' || domain.endsWith('.mimo.mi.com');
 };
 
 const mimoCookieHeader = (cookies) => (Array.isArray(cookies) ? cookies : [])
@@ -1899,7 +1897,7 @@ const requestMimoJson = async ({ fetcher, path, cookieHeader = null, credentials
           Accept: 'application/json, text/plain, */*',
           ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           Origin: MIMO_PLATFORM_ORIGIN,
-          Referer: `${MIMO_PLATFORM_ORIGIN}/console/plan-manage`,
+          Referer: MIMO_CONSOLE_URL,
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         },
         signal: controller.signal,
@@ -1916,7 +1914,7 @@ const requestMimoJson = async ({ fetcher, path, cookieHeader = null, credentials
     throwIfStopped();
     // 跟随重定向后落在登录域 = 会话失效被弹去登录页
     const finalHost = mimoApiHost(response?.url);
-    if (finalHost && MIMO_LOGIN_HOSTS.has(finalHost) && finalHost !== 'platform.xiaomimimo.com') throw authExpired();
+    if (finalHost && MIMO_PASSPORT_HOSTS.has(finalHost)) throw authExpired();
     const status = Number(response?.status);
     if (status === 401 || status === 403) throw authExpired(Number.isFinite(status) ? status : null);
     const ok = response?.ok === true || (response?.ok === undefined && status >= 200 && status < 300);
@@ -1934,7 +1932,7 @@ const requestMimoJson = async ({ fetcher, path, cookieHeader = null, credentials
     }
     if (payload === null || typeof payload !== 'object') {
       // 200 + HTML 也按会话失效处理（登录页直出）
-      if (finalHost && finalHost !== 'platform.xiaomimimo.com') throw authExpired();
+      if (finalHost && !MIMO_PLATFORM_HOSTS.has(finalHost)) throw authExpired();
       throw new ProviderUsageError('MiMo 平台响应不是有效 JSON', 'SCHEMA_INCOMPATIBLE');
     }
     const bodyCode = Number(payload?.code);
@@ -2164,6 +2162,7 @@ module.exports = {
   fetchMimoUsage,
   fetchMimoProfile,
   probeMimoSession,
+  MIMO_CONSOLE_URL,
   isAllowedMimoLoginUrl,
   isMimoCookieDomain,
   mimoCookieHeader,

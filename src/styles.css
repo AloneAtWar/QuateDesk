@@ -750,6 +750,7 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .kimi-qr-frame { position: relative; width: 172px; height: 172px; }
 .kimi-qr-image, .kimi-qr-placeholder { width: 172px; height: 172px; border-radius: 16px; background: #fff; display: grid; place-items: center; }
 .kimi-qr-placeholder { color: var(--muted); }
+.kimi-qr-placeholder.mimo-login-placeholder { border: 1px solid var(--line); background: var(--surface-2); box-sizing: border-box; }
 /* 过期 / 出错：二维码变灰，红色圆形刷新按钮盖在中央，点击即重扫 */
 .kimi-qr-frame.stale img { filter: grayscale(1); opacity: .4; }
 .kimi-qr-refresh { position: absolute; inset: 0; margin: auto; width: 48px; height: 48px; display: grid; place-items: center; border: none; border-radius: 50%; background: var(--coral); color: #fff; cursor: pointer; box-shadow: 0 4px 16px rgba(0, 0, 0, .35); transition: transform .12s ease-out; }

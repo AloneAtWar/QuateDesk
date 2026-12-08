@@ -1,6 +1,6 @@
 // Xiaomi MiMo Token Plan 适配的单元测试。
 // 接口语义参考 Javis603/token-monitor（src/shared/providers/mimo/limits.js）与
-// cc-switch issue #2488 社区抓包：platform.xiaomimimo.com/api/v1 下的
+// cc-switch issue #2488 社区抓包；现官方地址已迁移到 mimo.mi.com/platform/api/v1 下的
 // tokenPlan/usage（data.usage.items 的 plan_total_token 或 data.monthUsage.items
 // 的 month_total_token）、tokenPlan/detail（currentPeriodEnd 重置时间）与
 // balance（钱包余额）。percent 是 0–1 比例而非百分比（token-monitor #292）。
@@ -18,7 +18,7 @@ const {
 } = require('../electron/provider-usage.cjs');
 const { __mimo } = require('../electron/poller.cjs');
 
-const jsonResponse = (payload, { status = 200, url = 'https://platform.xiaomimimo.com/api/v1/x' } = {}) => ({
+const jsonResponse = (payload, { status = 200, url = 'https://mimo.mi.com/platform/api/v1/x' } = {}) => ({
   ok: status >= 200 && status < 300,
   status,
   url,
@@ -48,39 +48,53 @@ const snapshotFetcher = ({ usage = usagePayload([{ name: 'plan_total_token', use
     throw new Error(`unexpected url ${url}`);
   };
 
-test('isAllowedMimoLoginUrl allows the platform and Xiaomi passport hosts only', () => {
+test('isAllowedMimoLoginUrl allows current and legacy platform hosts plus Xiaomi passport hosts only', () => {
+  assert.equal(isAllowedMimoLoginUrl('https://mimo.mi.com/platform/console/plan-manage'), true);
+  assert.equal(isAllowedMimoLoginUrl('https://mimo.mi.com/platform/api/v1/genLoginUrl?currentPath=%2F'), true);
+  assert.equal(isAllowedMimoLoginUrl('https://mimo.mi.com/sts?sign=token'), true);
   assert.equal(isAllowedMimoLoginUrl('https://platform.xiaomimimo.com/console/plan-manage'), true);
   assert.equal(isAllowedMimoLoginUrl('https://platform.xiaomimimo.com/api/v1/genLoginUrl?currentPath=%2F'), true);
-  assert.equal(isAllowedMimoLoginUrl('https://account.xiaomi.com/fe/service/login?sid=api-platform'), true);
+  assert.equal(isAllowedMimoLoginUrl('https://account.xiaomi.com/fe/service/login?sid=mimo-mi-st'), true);
   assert.equal(isAllowedMimoLoginUrl('https://i.account.xiaomi.com/fe/service/login'), true);
+  assert.equal(isAllowedMimoLoginUrl('https://mimo.mi.com.evil.com/'), false);
   assert.equal(isAllowedMimoLoginUrl('https://evil.xiaomi.com.example.com'), false);
+  assert.equal(isAllowedMimoLoginUrl('http://mimo.mi.com'), false);
   assert.equal(isAllowedMimoLoginUrl('http://platform.xiaomimimo.com'), false);
+  assert.equal(isAllowedMimoLoginUrl('https://mimo.mi.com:8443/'), false);
   assert.equal(isAllowedMimoLoginUrl('https://platform.xiaomimimo.com:8443/'), false);
   assert.equal(isAllowedMimoLoginUrl('not a url'), false);
 });
 
-test('isMimoCookieDomain covers platform session and Xiaomi passport cookies', () => {
+test('isMimoCookieDomain covers current and legacy platform sessions plus Xiaomi passport cookies', () => {
+  assert.equal(isMimoCookieDomain('mimo.mi.com'), true);
+  assert.equal(isMimoCookieDomain('.mimo.mi.com'), true);
   assert.equal(isMimoCookieDomain('.platform.xiaomimimo.com'), true);
   assert.equal(isMimoCookieDomain('.xiaomimimo.com'), true);
   assert.equal(isMimoCookieDomain('account.xiaomi.com'), true);
   assert.equal(isMimoCookieDomain('.xiaomi.com'), true);
+  assert.equal(isMimoCookieDomain('.mi.com'), false);
+  assert.equal(isMimoCookieDomain('mimo.mi.com.evil.com'), false);
   assert.equal(isMimoCookieDomain('xiaomimimo.com.evil.com'), false);
   assert.equal(isMimoCookieDomain('minimaxi.com'), false);
 });
 
-test('mimoCookieHeader only sends xiaomimimo.com cookies to the platform API', () => {
+test('mimoCookieHeader only sends platform cookies to the platform API', () => {
   const cookies = [
+    { name: 'mimo-mi-st_serviceToken', value: 'new-tok', domain: '.mimo.mi.com' },
     { name: 'api-platform_serviceToken', value: 'tok', domain: '.platform.xiaomimimo.com' },
     { name: 'userId', value: '123', domain: '.xiaomimimo.com' },
     { name: 'passToken', value: 'secret', domain: '.xiaomi.com' },
     { name: 'serviceToken', value: 'passport', domain: 'account.xiaomi.com' },
+    { name: 'unrelated', value: 'x', domain: '.mi.com' },
     { name: '', value: 'x', domain: '.platform.xiaomimimo.com' },
   ];
   const header = mimoCookieHeader(cookies);
+  assert.match(header, /mimo-mi-st_serviceToken=new-tok/);
   assert.match(header, /api-platform_serviceToken=tok/);
   assert.match(header, /userId=123/);
   assert.equal(header.includes('passToken'), false);
   assert.equal(header.includes('passport'), false);
+  assert.equal(header.includes('unrelated'), false);
 });
 
 test('mimoUsageItem reads plan_total_token and falls back to month shape', () => {
@@ -149,6 +163,20 @@ test('mimoBalanceOf parses string amounts and defaults the currency', () => {
 test('probeMimoSession succeeds when the balance endpoint answers', async () => {
   const balance = await probeMimoSession(snapshotFetcher(), { timeoutMs: 1000 });
   assert.equal(balance.balance, 12.34);
+});
+
+test('MiMo requests use the migrated API origin and accept its response host', async () => {
+  let request = null;
+  const fetcher = async (url, init) => {
+    request = { url, init };
+    return jsonResponse(balancePayload(), { url });
+  };
+  const balance = await probeMimoSession(fetcher, { timeoutMs: 1000 });
+  assert.equal(balance.balance, 12.34);
+  assert.equal(__test.MIMO_API_BASE, 'https://mimo.mi.com/platform/api/v1');
+  assert.equal(request.url, 'https://mimo.mi.com/platform/api/v1/balance');
+  assert.equal(request.init.headers.Origin, 'https://mimo.mi.com');
+  assert.equal(request.init.headers.Referer, 'https://mimo.mi.com/platform/console/plan-manage');
 });
 
 test('probeMimoSession fails on a missing balance field', async () => {

@@ -36,6 +36,7 @@ const {
   fetchMimoUsage,
   fetchMimoProfile,
   probeMimoSession,
+  MIMO_CONSOLE_URL,
   isAllowedMimoLoginUrl,
   isMimoCookieDomain,
   mimoCookieHeader,
@@ -148,7 +149,7 @@ const themeColors = (theme) => (theme === 'light'
   ? { main: '#f3f5f1', widget: '#eef1ec' }
   : { main: '#141d1f', widget: '#202c2e' });
 const savedTheme = () => (store?.loadState()?.settings?.theme === 'light' ? 'light' : 'dark');
-const RELEASES_URL = 'https://github.com/AloneAtWar/QuateDesk/releases';
+const RELEASES_URL = 'https://github.com/AloneAtWar/QuotaDesk/releases';
 const distPath = path.join(__dirname, '..', 'dist', 'index.html');
 // dev:desktop 开发模式由 build/dev-desktop.cjs 注入 QD_DEV_URL，渲染页改吃 Vite 开发
 // 服务器（HMR 热更新）；不注入时行为不变（加载打包产物）。
@@ -556,7 +557,7 @@ const builtinWebsites = {
   grok: 'https://grok.com/',
   grokbot: 'https://x.ai/bot',
   minimax: 'https://platform.minimaxi.com',
-  mimo: 'https://platform.xiaomimimo.com',
+  mimo: 'https://mimo.mi.com/platform',
   claude: 'https://claude.com/claude-code',
   codex: 'https://developers.openai.com/codex/',
   gemini: 'https://gemini.google.com/',
@@ -631,8 +632,14 @@ const migrateProvider = (provider) => {
         },
       }
     : kimiEndpointSeeded;
-  const website = provider.website === undefined ? (builtinWebsites[provider.id] ?? '') : provider.website;
-  const migrated = builtin ? { ...provider, website, baseUrl: undefined, domain: undefined, requestConfig: builtin, logo } : { ...refreshedWindows, website, baseUrl: undefined, domain: undefined, logo };
+  const mimoEndpointSeeded = provider.id === 'mimo' && builtinConfig?.endpoint
+    && ['https://platform.xiaomimimo.com', 'https://platform.xiaomimimo.com/'].includes(refreshedWindows.requestConfig?.endpoint)
+    ? { ...refreshedWindows, requestConfig: { ...refreshedWindows.requestConfig, endpoint: builtinConfig.endpoint } }
+    : refreshedWindows;
+  const website = provider.website === undefined || (provider.id === 'mimo' && provider.website === 'https://platform.xiaomimimo.com')
+    ? (builtinWebsites[provider.id] ?? '')
+    : provider.website;
+  const migrated = builtin ? { ...provider, website, baseUrl: undefined, domain: undefined, requestConfig: builtin, logo } : { ...mimoEndpointSeeded, website, baseUrl: undefined, domain: undefined, logo };
   // 浪费统计预设补齐：存量 state 的 requestConfig 还没有 wasteWindows 字段时用内置预设
   //（内置渠道没预设 wasteWindows 的——如 Antigravity 的池窗口动态出现——保持自动判定）；
   // 用户手动设置过（包括空数组 = 明确不做浪费统计）则保留不动
@@ -1018,7 +1025,7 @@ const PROVIDER_USAGE_CONFIGS = {
     missingAuthMessage: '尚未连接 MiMo 官方账号',
     expiredMessage: 'MiMo 官方账号登录已失效，请重新连接',
     browser: {
-      loginUrl: 'https://platform.xiaomimimo.com/console/plan-manage',
+      loginUrl: MIMO_CONSOLE_URL,
       loginTitle: '连接 MiMo 官方账号',
       isAllowedLoginUrl: isAllowedMimoLoginUrl,
       isCookieDomain: isMimoCookieDomain,
@@ -1030,19 +1037,23 @@ const PROVIDER_USAGE_CONFIGS = {
   },
 };
 
-const captureBrowserUsageLogin = async (config, { accountId, interactive, timeoutMs = 0, cookies = [] }) => {
+const captureBrowserUsageLogin = async (config, { accountId, interactive, timeoutMs = 0, cookies = [], signal = null }) => {
   const flow = config.browser;
   const partition = providerUsagePartition(accountId);
   const usageSession = session.fromPartition(partition);
   const forgetSession = rememberProviderUsageSession(accountId, usageSession);
   const validationController = new AbortController();
   try {
+    if (signal?.aborted) return null;
     await clearProviderUsageBrowserStorage(accountId, usageSession);
+    if (signal?.aborted) return null;
     await usageSession.setProxy(currentProxyConfig());
+    if (signal?.aborted) return null;
     await restoreUsageCookies(usageSession, cookies, flow.isCookieDomain);
+    if (signal?.aborted) return null;
     usageSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     usageSession.setPermissionCheckHandler(() => false);
-    return await new Promise((resolve) => {
+    return await new Promise((resolve, reject) => {
       const loginWindow = new BrowserWindow({
         width: 460,
         height: 650,
@@ -1063,16 +1074,35 @@ const captureBrowserUsageLogin = async (config, { accountId, interactive, timeou
       let lastAttemptedCredential = '';
       let lastAttemptedAt = 0;
       let timer = null;
+      let loadTimer = null;
       let interval = null;
-      const finish = (result) => {
+      let navigationId = 0;
+      const finish = (result, error = null) => {
         if (settled) return;
         settled = true;
         validationController.abort();
+        signal?.removeEventListener('abort', onCancel);
         if (timer) clearTimeout(timer);
+        if (loadTimer) clearTimeout(loadTimer);
         if (interval) clearInterval(interval);
         if (!loginWindow.isDestroyed()) loginWindow.destroy();
-        resolve(result);
+        if (error) reject(error);
+        else resolve(result);
       };
+      const onCancel = () => finish(null);
+      const failLoad = (detail) => {
+        const reason = String(detail || '未知错误').replace(/^Error:\s*/i, '').slice(0, 200);
+        const error = new Error(`登录页加载失败：${reason}，请检查网络或代理后重试`);
+        error.code = 'LOGIN_LOAD_FAILED';
+        finish(null, error);
+      };
+      const loadLoginUrl = (url) => {
+        const currentNavigation = ++navigationId;
+        loginWindow.loadURL(url).catch((error) => {
+          if (currentNavigation === navigationId) failLoad(error?.message || error);
+        });
+      };
+      signal?.addEventListener('abort', onCancel, { once: true });
       const inspect = async () => {
         if (settled || validating || loginWindow.isDestroyed()) return;
         const credential = flow.requiresToken ? await flow.readCredential(loginWindow) : '';
@@ -1096,7 +1126,7 @@ const captureBrowserUsageLogin = async (config, { accountId, interactive, timeou
         } finally { validating = false; }
       };
       loginWindow.webContents.setWindowOpenHandler(({ url }) => {
-        if (flow.isAllowedLoginUrl(url)) loginWindow.loadURL(url).catch(() => {});
+        if (flow.isAllowedLoginUrl(url)) loadLoginUrl(url);
         return { action: 'deny' };
       });
       for (const eventName of ['will-navigate', 'will-redirect']) {
@@ -1104,13 +1134,24 @@ const captureBrowserUsageLogin = async (config, { accountId, interactive, timeou
           if (!flow.isAllowedLoginUrl(url)) event.preventDefault();
         });
       }
-      loginWindow.webContents.on('did-finish-load', inspect);
+      loginWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+        if (isMainFrame && errorCode !== -3) failLoad(errorDescription);
+      });
+      loginWindow.webContents.on('did-finish-load', () => {
+        if (loadTimer) clearTimeout(loadTimer);
+        loadTimer = null;
+        inspect();
+      });
       loginWindow.webContents.on('did-navigate-in-page', inspect);
       loginWindow.on('closed', () => finish(null));
-      if (interactive) loginWindow.once('ready-to-show', () => { loginWindow.show(); loginWindow.focus(); });
+      if (interactive) {
+        loginWindow.show();
+        loginWindow.focus();
+        loadTimer = setTimeout(() => failLoad('页面加载超时'), 30_000);
+      }
       interval = setInterval(inspect, 900);
       if (timeoutMs > 0) timer = setTimeout(() => finish(null), timeoutMs);
-      loginWindow.loadURL(flow.loginUrl).catch(() => {});
+      loadLoginUrl(flow.loginUrl);
     });
   } finally {
     validationController.abort();
@@ -2573,6 +2614,7 @@ function registerIpc() {
   // 内存（顺手读一次邮箱做标识）；第二步 login-import：用户确认账号名/标签后，
   // 由主进程原子建号/回写并立即巡检。账号指纹 = 会话里的 userId Cookie。
   const mimoPendingLogins = new Map();
+  const mimoActiveLogins = new Map();
   const mimoUserIdOf = (cookies) => {
     const userId = (Array.isArray(cookies) ? cookies : []).find((cookie) => cookie?.name === 'userId');
     return typeof userId?.value === 'string' ? userId.value.trim().slice(0, 64) : '';
@@ -2581,21 +2623,50 @@ function registerIpc() {
     const userId = mimoUserIdOf(entry.cookies);
     return userId ? `…${userId.slice(-4)}` : '';
   })();
+  const mimoLoginKey = (event, flowId) => {
+    const id = String(flowId || '');
+    if (!/^[a-z0-9-]{8,100}$/i.test(id)) throw new Error('MiMo 登录流程标识无效');
+    return `${event.sender.id}:${id}`;
+  };
 
-  ipcMain.handle('mimo:login-start', async () => {
-    const config = PROVIDER_USAGE_CONFIGS.mimo;
-    // 登录窗口用一次性 draft id：分区是内存态、窗口关闭即清理，不落任何账号数据
-    const loginId = `mimo-login-${Date.now().toString(36)}`;
-    const result = await captureBrowserUsageLogin(config, { accountId: loginId, interactive: true });
-    if (!result) return { cancelled: true };
-    let display = '';
+  ipcMain.handle('mimo:login-start', async (event, flowId) => {
+    const ownerKey = mimoLoginKey(event, flowId);
+    mimoActiveLogins.get(ownerKey)?.controller.abort();
+    const controller = new AbortController();
+    const active = { controller };
+    mimoActiveLogins.set(ownerKey, active);
+    const onDestroyed = () => controller.abort();
+    event.sender.once('destroyed', onDestroyed);
     try {
-      const profile = await fetchMimoProfile(net.fetch, { cookieHeader: mimoCookieHeader(result.cookies), timeoutMs: 10_000 });
-      display = profile?.email || '';
-    } catch {}
-    const code = crypto.randomBytes(12).toString('hex');
-    mimoPendingLogins.set(code, { cookies: result.cookies, connectedAt: result.validatedAt || new Date().toISOString(), display, createdAt: Date.now() });
-    return { code, display };
+      const config = PROVIDER_USAGE_CONFIGS.mimo;
+      // 登录窗口用一次性 draft id：分区是内存态、窗口关闭即清理，不落任何账号数据
+      const loginId = `mimo-login-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+      const result = await captureBrowserUsageLogin(config, { accountId: loginId, interactive: true, signal: controller.signal });
+      if (!result || controller.signal.aborted) return { cancelled: true };
+      let display = '';
+      try {
+        const profile = await fetchMimoProfile(net.fetch, { cookieHeader: mimoCookieHeader(result.cookies), timeoutMs: 10_000, signal: controller.signal });
+        display = profile?.email || '';
+      } catch {}
+      if (controller.signal.aborted) return { cancelled: true };
+      const code = crypto.randomBytes(12).toString('hex');
+      mimoPendingLogins.set(code, { cookies: result.cookies, connectedAt: result.validatedAt || new Date().toISOString(), display, createdAt: Date.now(), ownerKey });
+      return { code, display };
+    } finally {
+      event.sender.removeListener('destroyed', onDestroyed);
+      if (mimoActiveLogins.get(ownerKey) === active) mimoActiveLogins.delete(ownerKey);
+    }
+  });
+
+  ipcMain.handle('mimo:login-cancel', (event, { flowId, code } = {}) => {
+    const ownerKey = mimoLoginKey(event, flowId);
+    const active = mimoActiveLogins.get(ownerKey);
+    active?.controller.abort();
+    if (active) mimoActiveLogins.delete(ownerKey);
+    const pendingCode = String(code || '');
+    const pending = mimoPendingLogins.get(pendingCode);
+    if (pending?.ownerKey === ownerKey) mimoPendingLogins.delete(pendingCode);
+    return { cancelled: Boolean(active || pending?.ownerKey === ownerKey) };
   });
 
   ipcMain.handle('mimo:login-import', async (_event, code, options = {}) => {
