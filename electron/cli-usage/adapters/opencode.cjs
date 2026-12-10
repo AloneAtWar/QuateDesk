@@ -24,7 +24,9 @@ const tableColumns = (db, table) => new Set(
 
 // 消息级 usage → 事件:modelID/providerID 缺一不可(对齐 ccusage 的硬性要求);
 // total 缺口优先补 output,reasoning 进 extra
-const messageEvent = ({ eventKey, sessionKey, projectKey, model, provider, occurredAtMs, tokens }) => {
+const messageEvent = ({ eventKey, sessionKey, projectKey, model, provider, occurredAtMs, tokens: rawTokens }) => {
+  // 出错/中断行没有 tokens 字段(provider.auth、aborted),按全零处理,下方返回 null 跳过
+  const tokens = rawTokens && typeof rawTokens === 'object' && !Array.isArray(rawTokens) ? rawTokens : {};
   const cache = tokens.cache && typeof tokens.cache === 'object' && !Array.isArray(tokens.cache) ? tokens.cache : {};
   const classified = {
     inputTokens: toUint(tokens.input),

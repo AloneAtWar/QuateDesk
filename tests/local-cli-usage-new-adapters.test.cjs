@@ -380,6 +380,27 @@ test('opencode 聚合撤回:聚合先行入库,消息行后到时总数不翻倍
   store.close();
 });
 
+test('opencode v2:无 tokens 的出错行不中断扫描,后续行照常收录', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-opencode-err-'));
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path.join(dir, 'opencode.db'));
+  db.exec(`CREATE TABLE session_message (
+    id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);`);
+  const insert = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, data) VALUES (?, 'ses_v2', 'assistant', ?, ?, ?)");
+  const base = 1774000000000;
+  insert.run('msg_ok1', 1, base, JSON.stringify({ model: { id: 'm1', providerID: 'opencode' }, time: { created: base }, tokens: { input: 100, output: 10 } }));
+  // provider.auth 出错行:带 model/time 但无 tokens 字段(真实故障形态)
+  insert.run('msg_err', 2, base + 1000, JSON.stringify({ model: { id: 'm1', providerID: 'opencode' }, error: { type: 'provider.auth' }, time: { created: base + 1000 } }));
+  insert.run('msg_ok2', 3, base + 2000, JSON.stringify({ model: { id: 'm2', providerID: 'opencode' }, time: { created: base + 2000 }, tokens: { input: 200, output: 20 } }));
+  db.close();
+  const { store } = createStore();
+  const events = await withEnv({ OPENCODE_DATA_DIR: dir }, () => scanAgent(opencodeAdapter, store));
+  assert.equal(byModel(events, 'm1').length, 1);
+  assert.equal(byModel(events, 'm2').length, 1); // 出错行之后的行不被吞
+  assert.equal(byModel(events, 'm2')[0].inputTokens, 200);
+  store.close();
+});
+
 // ---- Copilot --------------------------------------------------------------
 
 test('copilot chat span:cache_read 从 input 扣除,endTime 数组转毫秒', async () => {
