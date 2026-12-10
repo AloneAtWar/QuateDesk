@@ -418,7 +418,7 @@ async function queryKimiApiKeyQuota(account, provider, credential, fetcher, mete
   if (!apiKey) throw reauthRequiredError('该 Kimi 账号没有 API Key，也没有扫码登录：请在「设置 → 账号与凭据」中编辑该账号完成登录');
   const endpoint = String(account.endpoint || provider?.requestConfig?.endpoint || KIMI_API_USAGE_ENDPOINT);
   const response = await fetcher(endpoint, { method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(timeoutMs) });
-  if (response.status === 401 || response.status === 403) throw reauthRequiredError('Kimi API Key 已失效：请在设置中编辑该账号改用扫码登录，或删除账号后重新添加');
+  if (response.status === 401 || response.status === 403) throw reauthRequiredError('Kimi API Key 已失效：请在设置中编辑该账号改用扫码登录，或更换 API Key');
   if (!response.ok) throw new Error(`Kimi 额度接口返回 HTTP ${response.status}`);
   const payload = await response.json();
   const windows = (payload?.limits || []).map((item) => {

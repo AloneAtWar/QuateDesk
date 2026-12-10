@@ -247,13 +247,24 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   }), [bridge, refreshSources, loadSummary, loadRangeModels, loadDayModels, activeView, selectedAgent, selectedDate, modelRange, mergeSameModels, sourceId]);
   useEffect(() => { onMetaChange?.({ scanning, lastScannedAt: sources.find((source) => source.lastScannedAt)?.lastScannedAt || null }); }, [onMetaChange, scanning, sources]);
 
-  const startFirstScan = async () => {
-    // 只翻转 enabled;mergeSameModels 由 normalizeSettings 与开关自身维护,不在这里重置
+  // 开启本机用量统计并立即扫描:首卡按钮与主视图的「未开启」提示条共用。
+  // 只翻转 enabled;mergeSameModels 由 normalizeSettings 与开关自身维护,不在这里重置
+  const enableAndScan = async () => {
     setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), enabled: true } }));
     await scan();
     refreshSources({ sourceId });
     loadSummary(selectedAgent);
   };
+
+  // 相关模型「帮助」提示:嵌入厂商详情时走账号页的 toast,全局页用本页的局部 toast。
+  // 必须留在下方两个提前 return 之前:hook 数量在首卡与主视图之间变化会让 React
+  // 抛「Rendered more hooks than during the previous render」并卸载整棵树(整页空白)
+  const showHelpToast = useCallback((message) => {
+    if (!message) return;
+    const payload = { id: Date.now(), ok: true, tone: 'info', message };
+    if (onToast) onToast(payload);
+    else setLocalToast(payload);
+  }, [onToast, setLocalToast]);
 
   // ---- 渲染 ---------------------------------------------------------------
 
@@ -271,7 +282,7 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
           <b>统计这台电脑上的 CLI 用量</b>
           <small>从 ZCode、Kimi Code、Claude Code 和 Codex 已保存在本机的会话记录中提取 Token 数字。只保存聚合所需字段，不保存或上传对话正文、代码和命令输出。本机记录与账号额度、官方用量是不同口径，不会合并。</small>
         </div>
-        <button type="button" className="primary-button" disabled={scanning} onClick={startFirstScan}><Play size={13} />{scanning ? '正在扫描…' : '开始扫描'}</button>
+        <button type="button" className="primary-button" disabled={scanning} onClick={enableAndScan}><Play size={13} />{scanning ? '正在扫描…' : '开始扫描'}</button>
       </div>
     </section>;
   }
@@ -294,6 +305,10 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
       return <div className="local-cli-state-card loading"><RefreshCw size={17} className="spinning" /><div><b>正在读取本机用量</b><small>{period ? '统计该周期的本机 CLI 记录' : '聚合近一年 CLI 会话记录'}</small></div></div>;
     }
     const hasData = (summaryBlock.data?.summary?.activeDays || 0) > 0;
+    // 扫描进行中且还没有任何数据:给进度态,而不是提前下「没有找到记录」的结论
+    if (scanning && !hasData) {
+      return <div className="local-cli-state-card loading"><RefreshCw size={17} className="spinning" /><div><b>正在扫描本机用量</b><small>正在读取本机 CLI 会话记录，记录较多时可能要等几分钟</small></div></div>;
+    }
     if (!hasData) {
       if (excludedModels.length > 0) {
         return <div className="local-cli-state-card"><Database size={18} /><div><b>已排除当前界面的全部模型</b><small>本次移除仅对当前界面临时生效，不会删除扫描记录或影响其他界面。</small></div>
@@ -337,13 +352,6 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
 
   const lastScanned = sources.find((source) => source.lastScannedAt)?.lastScannedAt;
 
-  const showHelpToast = useCallback((message) => {
-    if (!message) return;
-    const payload = { id: Date.now(), ok: true, tone: 'info', message };
-    if (onToast) onToast(payload);
-    else setLocalToast(payload);
-  }, [onToast, setLocalToast]);
-
   const modelFilterControl = (align) => <ModelFilterSelect
     models={scopeMeta.availableModels}
     excludedKeys={excludedModels}
@@ -375,6 +383,12 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         <ChannelSelect value={selectedAgent} options={channelOptions} onChange={setSelectedAgent} />
       </div>
     </div>
+    {/* 有记录但未开启:首卡只在没有任何记录时出现,这种状态下提示条就是唯一的开启入口 */}
+    {!enabled && !sourceFilter && !period && bridge.scanLocalCliUsage && <div className="local-cli-disabled-notice" role="status">
+      <ShieldCheck size={14} />
+      <span>本机用量统计未开启，下面只是已有记录，不会自动扫描这台电脑上的 CLI 会话。</span>
+      <button type="button" className="primary-button" disabled={scanning} onClick={enableAndScan}><Play size={12} />{scanning ? '正在扫描…' : '开始扫描'}</button>
+    </div>}
     {body()}
     {!onToast && localToast && createPortal(<TransientToast toast={localToast} />, document.body)}
   </section>;

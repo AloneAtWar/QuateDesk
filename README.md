@@ -3,9 +3,9 @@
 <p align="center"><strong>别让 Coding Plan 的额度悄悄溜走</strong></p>
 
 <p align="center">
-  <a href="https://github.com/AloneAtWar/QuateDesk/releases"><img src="https://img.shields.io/github/v/release/AloneAtWar/QuateDesk?display_name=tag&style=flat-square&label=latest" alt="最新版本"></a>
-  <a href="https://github.com/AloneAtWar/QuateDesk/releases"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2e8b66?style=flat-square" alt="支持 Windows、macOS 和 Linux"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/AloneAtWar/QuateDesk?style=flat-square" alt="MIT License"></a>
+  <a href="https://github.com/AloneAtWar/QuotaDesk/releases"><img src="https://img.shields.io/github/v/release/AloneAtWar/QuotaDesk?display_name=tag&style=flat-square&label=latest" alt="最新版本"></a>
+  <a href="https://github.com/AloneAtWar/QuotaDesk/releases"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2e8b66?style=flat-square" alt="支持 Windows、macOS 和 Linux"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/AloneAtWar/QuotaDesk?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AloneAtWar/QuateDesk/releases"><strong>下载最新版本</strong></a>
+  <a href="https://github.com/AloneAtWar/QuotaDesk/releases"><strong>下载最新版本</strong></a>
   ·
   <a href="CHANGELOG.md">查看更新记录</a>
 </p>
@@ -136,7 +136,7 @@ Quota Desk 可以读取本机 `~/.cc-switch/cc-switch.db`，列出能够识别�
 
 ## 三步开始使用
 
-1. 从 [Releases](https://github.com/AloneAtWar/QuateDesk/releases) 下载对应平台的安装包。
+1. 从 [Releases](https://github.com/AloneAtWar/QuotaDesk/releases) 下载对应平台的安装包。
 2. 打开“添加账号”，选择厂商并按照提示扫码、授权、导入 CLI 登录或填写 API Token。
 3. 设置轮询间隔与提醒规则，然后开启桌面浮窗。
 
