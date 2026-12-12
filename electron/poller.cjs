@@ -355,7 +355,15 @@ async function queryAccountOnce(account, provider, credential, fetcher = fetch, 
   // 每次尝试（含网络重试）都重新取凭据：上一次尝试可能已续期并轮换 refresh_token
   if (['claude', 'codex', 'gemini', 'kimi', 'grok', 'copilot', 'grokbot', 'antigravity'].includes(config.adapterMode)) {
     const variables = options.getSecretVariables ? options.getSecretVariables() : secretVariables;
-    const cliContext = { variables, onAuthUpdate: options.onCliAuth ? (kind, next, previous, source) => options.onCliAuth({ account, kind, next, previous, source }) : undefined };
+    const cliContext = {
+      variables,
+      proxyConfig: options.proxyConfig,
+      manual: Boolean(options.manual),
+      agyCli: options.agyCli,
+      readLiveAuth: options.readLiveAuth,
+      readDesktopLiveAuth: options.readDesktopLiveAuth,
+      onAuthUpdate: options.onCliAuth ? (kind, next, previous, source) => options.onCliAuth({ account, kind, next, previous, source }) : undefined,
+    };
     if (config.adapterMode === 'claude') return queryClaudeQuota(fetcher, meter, timeoutMs, cliContext);
     if (config.adapterMode === 'codex') return queryCodexQuota(fetcher, meter, timeoutMs, cliContext);
     if (config.adapterMode === 'antigravity') return queryAntigravityQuota(fetcher, meter, timeoutMs, cliContext);

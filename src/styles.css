@@ -769,7 +769,8 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 /* Kimi 磁贴登录方式选择：扫码（含月额度）/ API Key（无月额度）两个大按钮 + 说明 */
 .kimi-entry-stage { gap: 9px; }
 .kimi-entry-option { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--control); text-align: left; cursor: pointer; transition: border-color .12s ease-out, transform .12s ease-out; }
-.kimi-entry-option:hover { border-color: var(--focus-border); transform: translateY(-1px); }
+.kimi-entry-option:hover:not(:disabled) { border-color: var(--focus-border); transform: translateY(-1px); }
+.kimi-entry-option:disabled { opacity: 0.52; cursor: not-allowed; }
 .kimi-entry-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; color: var(--green-deep); background: var(--green-bg); flex: 0 0 auto; }
 .kimi-entry-copy { display: grid; gap: 2px; }
 .kimi-entry-copy b { font-size: 12px; }
@@ -787,6 +788,17 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .copilot-code-frame.stale b { text-decoration: line-through; }
 .copilot-stage-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .copilot-open-button { flex: 0 0 auto; }
+/* Antigravity 独立 Google OAuth 登录阶段（与其它导入视图共用 .import-window 固定壳） */
+.agy-oauth-stage { justify-content: center; gap: 14px; }
+.agy-oauth-loading { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.agy-oauth-card { display: grid; gap: 10px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.agy-oauth-card-copy { display: grid; gap: 3px; }
+.agy-oauth-card-copy b { font-size: 12px; color: var(--ink); }
+.agy-oauth-card-copy small { font-size: 11px; color: var(--muted); line-height: 1.45; }
+.agy-oauth-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agy-oauth-field { margin-bottom: 0; }
+.agy-oauth-field > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; }
+.adapter-note.is-info svg { color: var(--green-deep); }
 /* 令牌失效后的重新扫码入口：总览卡片的异常图标变成可点按钮，行式视图在「需处理」旁给文字入口 */
 .card-status-icon.relogin { border: none; padding: 0; cursor: pointer; transition: transform .12s ease-out; }
 .card-status-icon.relogin:hover { transform: scale(1.15); }
@@ -2130,7 +2142,7 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 :root[data-theme='light'] .surface-section { box-shadow: inset 0 1px 0 var(--edge-hi), 0 4px 18px rgba(38, 54, 48, .06); }
 .provider-stat, .local-cli-model-table, .local-cli-day-models-frame,
 .provider-heatmap-scroll, .waste-scroll, .adapter-config, .rule-editor,
-.copilot-code-frame, .remote-pair-code, .provider-day-card, .chart-detail,
+.copilot-code-frame, .agy-oauth-card, .remote-pair-code, .provider-day-card, .chart-detail,
 .usage-archive-card, .onboard-scan-row, .kimi-entry-option, .kimi-qr-ok,
 .local-cli-state-card, .local-cli-intro-card, .local-cli-disabled-notice, .render-error-card, .remote-settings-card,
 .remote-settings-rule, .remote-paired-devices, .remote-setting-share,

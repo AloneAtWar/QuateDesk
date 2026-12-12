@@ -134,8 +134,8 @@ const resolveWasteWindows = (requestConfig, trackedKeys = null) => {
   const tracked = (trackedKeys || []).filter(isCycleWindowKey);
   return [...new Set([...configured, ...tracked])];
 };
-// CLI 官方订阅（Claude / Codex / Gemini / Kimi / Grok 订阅 / GitHub Copilot / Grok Bot）：账号统一走「导入订阅登录」收录，不走普通添加表单
-const CLI_ADAPTER_MODES = ['claude', 'codex', 'gemini', 'kimi', 'grok', 'copilot', 'grokbot'];
+// CLI 官方订阅（Claude / Codex / Gemini / Antigravity / Kimi / Grok 订阅 / GitHub Copilot / Grok Bot）：账号统一走「导入订阅登录」收录，不走普通添加表单
+const CLI_ADAPTER_MODES = ['claude', 'codex', 'gemini', 'antigravity', 'kimi', 'grok', 'copilot', 'grokbot'];
 const isCliProvider = (provider) => CLI_ADAPTER_MODES.includes(provider?.requestConfig?.adapterMode || provider?.adapter);
 const BUILTIN_API_KEY_PROVIDERS = new Set(['zai', 'deepseek', 'minimax']);
 // Kimi 渠道双登录（kimi-subscription 同一渠道）：API Key 模式的账号没有扫码快照
@@ -176,6 +176,7 @@ const reloginChannel = (provider, account = null) => {
   if (provider?.id === 'claude' || mode === 'claude') return { kind: 'cli', action: '重新导入', title: 'Claude 登录已失效（官方登录不支持多设备同时保活，其它设备登录会轮换掉这里的凭据），在本机重新登录后点击重新导入' };
   if (provider?.id === 'codex' || mode === 'codex') return { kind: 'cli', action: '重新导入', title: 'Codex 登录已失效，在本机重新登录后点击重新导入本机 CLI 登录' };
   if (provider?.id === 'gemini' || mode === 'gemini') return { kind: 'cli', action: '重新导入', title: 'Gemini 登录已失效，在本机重新登录后点击重新导入本机 CLI 登录' };
+  if (provider?.id === 'antigravity' || mode === 'antigravity') return { kind: 'cli', action: '重新登录', title: 'Antigravity 登录已失效，点击重新导入本机登录或独立登录 Google 账号' };
   if (provider?.id === 'copilot' || mode === 'copilot') return { kind: 'copilot', action: '重新授权', title: 'GitHub 授权已失效，点击重新设备码登录' };
   if (provider?.id === 'mimo' || mode === 'mimo') return { kind: 'mimo', action: '重新登录', title: 'Xiaomi MiMo 登录已失效，点击重新登录小米账号' };
   return null;
@@ -3210,9 +3211,8 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
   // 不出字段；Kimi API Key 账号（无扫码快照）的 Key 就存在 credential 里，可以改
   const credentialEditable = kimiKeyAccount
     || (!cliProvider && !['script', 'grok', 'grokbot', 'mimo', 'antigravity'].includes(adapterMode));
-  // Antigravity 手动添加时没有可编辑凭据：登录态来自本机 Antigravity 桌面版，单独给一条说明
-  // （扫码/设备码导入的账号已有登录快照说明，不重复出）
-  const antigravityManaged = !cliProvider && adapterMode === 'antigravity' && account.cliAuthSource !== 'snapshot';
+  // Antigravity 无快照的历史/镜像账号：登录态来自本机 Antigravity 桌面版，单独给一条说明
+  const antigravityManaged = adapterMode === 'antigravity' && account.cliAuthSource !== 'snapshot';
   // 表单草稿连通性测试：不保存任何修改；留空的凭据/密钥由主进程回退到已存值
   const runTest = async () => {
     if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return;
@@ -3224,7 +3224,7 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
     } finally { setTesting(false); }
   };
   const submit = async (event) => { event.preventDefault(); if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return; if (keyChanged && !keyConfirmed) return; const { publicVariables, secretVariables } = splitVariableValues(provider, variableValues); setSaving(true); setSaveError(null); try { await onSave({ account, name: name.trim(), identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), endpoint: accountEndpoint, windowKeys: selected, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, credential: credential.trim() }); } catch (error) { setSaveError(error?.message || '保存失败，请稍后重试'); } finally { setSaving(false); } };
-  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowCatalog[key]?.label || key}</button>)}</div></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。Claude 官方登录不支持多设备同时保活——在其它设备登录同一账号会轮换掉这里的凭据，届时请在本机重新登录该账号后点击「重新导入本机登录」。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> 重新导入本机登录</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
+  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowCatalog[key]?.label || key}</button>)}</div></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。Claude 官方登录不支持多设备同时保活——在其它设备登录同一账号会轮换掉这里的凭据，届时请在本机重新登录该账号后点击「重新导入本机登录」。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {adapterMode === 'antigravity' ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
 }
 
 function ProviderModalV2({ provider, onClose, onSave }) {
@@ -4020,6 +4020,198 @@ function KimiEntryChooser({ onScan, onApiKey, onBack }) {
   </>;
 }
 
+// Antigravity 磁贴点开后的登录方式选择：导入本机登录 / 独立登录其他 Google 账号（多账号不切桌面版）。
+function AntigravityEntryChooser({ info, already = false, relogin = false, canOauth = false, onLocal, onOauth, onBack }) {
+  const localUsable = Boolean(info?.ok && (relogin || !already));
+  const localSubtitle = !info?.ok
+    ? '未检测到本机登录（凭据管理器 gemini:antigravity）'
+    : !relogin && already
+      ? `本机登录（${info.display || '已保存'}）已收录；添加第 2 个号请用下方独立登录`
+      : `已检测到本机登录：${info.display || '已登录'}`;
+  return <>
+    <div className="modal-head"><div><h2>{relogin ? '重新登录 Antigravity' : '添加 Antigravity'}<TitleHelp>支持同时监控多个 Antigravity 账号：通过本机 agy CLI（≥1.5.16）隔离读取各自快照的完整付费档额度，互不串号。</TitleHelp></h2></div></div>
+    <div className="cli-import-stage kimi-entry-stage">
+      <button type="button" className="kimi-entry-option" disabled={!localUsable} onClick={onLocal}>
+        <span className="kimi-entry-icon"><Monitor size={18} /></span>
+        <span className="kimi-entry-copy"><b>{relogin ? '重新导入本机登录' : '导入本机登录'}</b><small>{localSubtitle}</small></span>
+      </button>
+      {canOauth && <button type="button" className="kimi-entry-option" onClick={onOauth}>
+        <span className="kimi-entry-icon"><Globe size={18} /></span>
+        <span className="kimi-entry-copy"><b>{relogin ? '独立登录 Google 账号' : '独立登录其他 Google 账号'}</b><small>通过本机 agy CLI 独立授权，无需切换桌面版当前账号（多账号推荐）</small></span>
+      </button>}
+      <div className="adapter-note is-info"><ShieldCheck size={15} /><span>多账号查询依赖本机官方 <code>agy</code> CLI（≥1.5.16）在独立临时目录中读取各自快照，不触碰系统凭据管理器，桌面版开不开都能获取完整额度且不会串号。</span></div>
+    </div>
+    <div className="modal-actions"><button type="button" className="outline-button" onClick={onBack}>{relogin ? '取消' : '返回'}</button></div>
+  </>;
+}
+
+// Antigravity 独立 Google OAuth 登录面板（agy acp --login，运行于隔离 HOME）：
+// 第一步获取 Google 登录链接并粘贴授权码完成换取，第二步设置账号名 / 标签后保存为独立快照。
+function AntigravityOAuthPanel({ mode = 'import', reloginAccount = null, onExit, onImported, onFinish, exitLabel = '返回' }) {
+  const bridge = window.quotaDesk;
+  const [session, setSession] = useState(null); // { key, url, step, status, message, display }
+  const [code, setCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [draft, setDraft] = useState(() => mode === 'relogin'
+    ? { name: reloginAccount?.name || 'Antigravity', tags: (reloginAccount?.tags || []).join(', ') }
+    : { name: 'Antigravity', tags: '' });
+  const sessionRef = useRef(null);
+  sessionRef.current = session;
+  const mountedRef = useRef(true);
+  const runIdRef = useRef(0);
+  const submittingRef = useRef(false);
+  const importingRef = useRef(false);
+  const copyTimerRef = useRef(null);
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
+
+  const cancelCurrent = useCallback(() => {
+    const key = sessionRef.current?.key;
+    if (key && sessionRef.current?.step !== 'done') {
+      bridge?.cancelAntigravityLogin?.(key).catch(() => {});
+    }
+  }, [bridge]);
+
+  const start = useCallback(async () => {
+    const runId = ++runIdRef.current;
+    cancelCurrent();
+    submittingRef.current = false;
+    importingRef.current = false;
+    setCode('');
+    setCopied(false);
+    setSession({ key: null, url: '', step: 'authorize', status: 'loading', message: '', display: '' });
+    try {
+      const created = await bridge?.startAntigravityLogin?.();
+      if (!mountedRef.current || runId !== runIdRef.current) {
+        if (created?.key) bridge?.cancelAntigravityLogin?.(created.key).catch(() => {});
+        return;
+      }
+      if (!created?.key || !created?.url) throw new Error('未能获取 Google 登录链接');
+      setSession({ key: created.key, url: created.url, step: 'authorize', status: 'ready', message: '', display: '' });
+    } catch (startError) {
+      if (!mountedRef.current || runId !== runIdRef.current) return;
+      setSession({ key: null, url: '', step: 'authorize', status: 'error', message: startError?.message || '启动独立登录失败', display: '' });
+    }
+  }, [bridge, cancelCurrent]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    start();
+    return () => {
+      mountedRef.current = false;
+      runIdRef.current += 1;
+      if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null; }
+      cancelCurrent();
+    };
+  }, [start, cancelCurrent]);
+
+  const submitCode = async (event) => {
+    event?.preventDefault?.();
+    const trimmed = code.trim();
+    if (!trimmed || !session?.key || submittingRef.current || session.status === 'submitting') return;
+    submittingRef.current = true;
+    setSession((old) => ({ ...old, status: 'submitting', message: '' }));
+    try {
+      const verified = await bridge?.submitAntigravityLoginCode?.(session.key, trimmed);
+      if (!mountedRef.current) return;
+      submittingRef.current = false;
+      setSession((old) => ({ ...old, step: 'configure', status: 'confirmed', display: verified?.display || '', message: '' }));
+    } catch (submitError) {
+      submittingRef.current = false;
+      if (!mountedRef.current) return;
+      // 换取失败时子进程已结束清理，同时清空 key 与旧链接，避免误点已失效的授权页
+      setSession((old) => ({ ...old, key: null, url: '', status: 'error', message: submitError?.message || '验证授权码失败，请重新获取链接后再试' }));
+    }
+  };
+
+  const confirm = async () => {
+    if (importingRef.current || !session?.key) return;
+    importingRef.current = true;
+    setSession((old) => ({ ...old, status: 'importing', message: '' }));
+    try {
+      const imported = await bridge?.importAntigravityLogin?.(session.key, {
+        ...(mode === 'relogin' ? { accountId: reloginAccount?.id } : {}),
+        name: String(draft.name || '').trim(),
+        tags: String(draft.tags || '').split(',').map((tag) => tag.trim()).filter(Boolean),
+      });
+      if (!mountedRef.current) return;
+      if (imported?.duplicate) {
+        importingRef.current = false;
+        setSession((old) => ({ ...old, key: null, status: 'error', message: `该 Google 账号已收录在账号「${imported.name}」中，请换一个账号重新登录` }));
+        return;
+      }
+      if (sessionRef.current) sessionRef.current = { ...sessionRef.current, step: 'done', status: 'done' };
+      setSession((old) => ({ ...old, step: 'done', status: 'done' }));
+      onImportedRef.current?.('antigravity', imported);
+      onFinishRef.current?.();
+    } catch (importError) {
+      if (!mountedRef.current) return;
+      importingRef.current = false;
+      setSession((old) => ({ ...old, status: 'error', message: importError?.message || '导入失败，请重试' }));
+    }
+  };
+
+  const step = session?.step || 'authorize';
+  const status = session?.status || 'loading';
+  const busy = status === 'loading' || status === 'submitting' || status === 'importing';
+  const formId = 'antigravity-oauth-form';
+
+  return <>
+    <div className="modal-head"><div><h2>{mode === 'relogin' ? '重新登录 Antigravity' : '独立登录 Antigravity'}<TitleHelp>通过本机 agy CLI 在隔离目录发起 Google 授权：浏览器中可选择任意 Google 账号，授权完成后把页面显示的授权码或完整回调链接粘贴回来即可，不影响桌面版当前登录。</TitleHelp></h2></div></div>
+    {step === 'authorize'
+      ? <form id={formId} className="cli-import-stage agy-oauth-stage" onSubmit={submitCode}>
+        {status === 'loading'
+          ? <div className="settings-empty agy-oauth-loading"><RefreshCw size={15} className="spinning" /><span>正在通过本机 agy CLI 获取 Google 登录链接…</span></div>
+          : <>
+            {session?.url && <>
+              <div className="agy-oauth-card">
+                <div className="agy-oauth-card-copy">
+                  <b>第 1 步：打开浏览器完成 Google 授权</b>
+                  <small>可自由选择任意 Google 账号，不影响桌面版当前登录</small>
+                </div>
+                <div className="agy-oauth-actions">
+                  <button type="button" className="primary-button" onClick={() => bridge?.openExternal?.(session.url)}><ExternalLink size={13} /> 打开 Google 登录页</button>
+                  <button type="button" className="outline-button" onClick={() => { navigator.clipboard?.writeText?.(session.url).catch(() => {}); setCopied(true); if (copyTimerRef.current) clearTimeout(copyTimerRef.current); copyTimerRef.current = setTimeout(() => { if (mountedRef.current) setCopied(false); }, 1800); }}><Copy size={13} /> {copied ? '已复制' : '复制链接'}</button>
+                </div>
+              </div>
+              <label className="field agy-oauth-field">
+                <span>第 2 步：粘贴授权码或回调链接 <small>完成授权后复制粘贴到这里</small></span>
+                <input value={code} onChange={(event) => setCode(event.target.value)} placeholder="粘贴授权码（如 4/0A...）或完整回调地址" disabled={busy || !session?.key} />
+              </label>
+            </>}
+            {status === 'submitting' && <div className="adapter-note is-info"><RefreshCw size={15} className="spinning" /><span>正在向 Google 换取令牌，请稍候…</span></div>}
+            {status === 'error' && <div className="adapter-note update-error"><AlertCircle size={15} /><span>{session?.message}</span></div>}
+          </>}
+      </form>
+      : <div className="kimi-qr-configure">
+        <div className="kimi-qr-ok">
+          <span className="kimi-qr-done-icon"><Check size={18} /></span>
+          <div><b>Google 授权成功</b>{session?.display && <small>标识：{session.display}</small>}</div>
+        </div>
+        {status === 'error' && <div className="adapter-note update-error"><AlertCircle size={15} /><span>{session?.message}</span></div>}
+        {status === 'importing' && <div className="adapter-note is-info"><RefreshCw size={15} className="spinning" /><span>正在保存快照并刷新额度，请稍候…</span></div>}
+        <div className="form-grid">
+          <label className="field"><span>账号名 <small>留空则用渠道名</small></span><input value={draft.name} onChange={(event) => setDraft((old) => ({ ...old, name: event.target.value }))} placeholder="Antigravity" disabled={status === 'importing'} /></label>
+          <label className="field"><span>标签 <small>逗号分隔，可留空</small></span><input value={draft.tags} onChange={(event) => setDraft((old) => ({ ...old, tags: event.target.value }))} placeholder="可留空，多个用逗号分隔" disabled={status === 'importing'} /></label>
+        </div>
+      </div>}
+    <div className="modal-actions">
+      {step === 'authorize'
+        ? <>
+          <button type="button" className="outline-button" disabled={status === 'submitting'} onClick={() => { cancelCurrent(); onExit(); }}>{exitLabel}</button>
+          {(status === 'error' || !session?.key) && status !== 'loading' && <button type="button" className="outline-button" onClick={start}><RefreshCw size={13} /> 重新获取链接</button>}
+          <button type="submit" form={formId} className="primary-button" disabled={busy || !session?.key || !code.trim()}>{status === 'submitting' ? '正在验证…' : '下一步'}</button>
+        </>
+        : <>
+          <button type="button" className="outline-button" disabled={status === 'importing'} onClick={start}><RefreshCw size={13} /> 重新登录</button>
+          <button type="button" className="primary-button" disabled={status === 'importing' || status === 'error'} onClick={confirm}>{status === 'importing' ? '正在导入…' : '完成'}</button>
+        </>}
+    </div>
+  </>;
+}
+
 function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClose, onImported, onSaveAccount, onTestDraft, onToast = null, providerOrder = null, onReorderProviders = null }) {
   const bridge = window.quotaDesk;
   const [logins, setLogins] = useState(null);
@@ -4028,11 +4220,15 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
   const [imported, setImported] = useState({});
   // Kimi 订阅：同一个弹窗内切换视图（列表 ↔ 登录方式选择 ↔ 扫码 / API Key 表单），窗口尺寸恒定不变
   const [kimiEntry, setKimiEntry] = useState(null); // null | 'choose' | 'qr' | 'apikey'
+  // Antigravity：支持本机登录导入 + 独立 Google OAuth（多账号不切桌面版）
+  const [antigravityEntry, setAntigravityEntry] = useState(() => (reloginAccount?.providerId === 'antigravity' ? 'choose' : null)); // null | 'choose' | 'oauth'
   const [mimoLoginOpen, setMimoLoginOpen] = useState(false);
   // GitHub Copilot 设备码：与 Kimi 同一模式，列表只是入口，点击进入授权视图（同窗口）
   const [copilotOpen, setCopilotOpen] = useState(false);
   // CLI 渠道与 Kimi 同一模式：列表只是入口，点击进入渠道详情视图（同窗口）填写信息再导入
-  const reloginKind = reloginAccount ? (CLI_LOGIN_KINDS.find((channel) => channel.providerId === reloginAccount.providerId)?.kind || null) : null;
+  const reloginKind = reloginAccount && reloginAccount.providerId !== 'antigravity'
+    ? (CLI_LOGIN_KINDS.find((channel) => channel.providerId === reloginAccount.providerId)?.kind || null)
+    : null;
   const [selectedKind, setSelectedKind] = useState(reloginKind);
   // API / 中转类厂商磁贴：点击进入固定厂商表单（厂商不可再切换，标题即厂商名）
   const [apiProviderId, setApiProviderId] = useState(null);
@@ -4049,7 +4245,10 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
     return () => { active = false; };
   }, []);
   const collected = useMemo(() => new Set(accounts.filter((account) => account.cliAuthSource === 'snapshot' && account.cliFingerprint && account.id !== reloginAccount?.id).map((account) => `${account.providerId}|${account.cliFingerprint}`)), [accounts, reloginAccount]);
+  const importingRef = useRef(false);
   const importOne = async (channel, draft) => {
+    if (importingRef.current) return;
+    importingRef.current = true;
     setImporting(channel.kind);
     setError('');
     try {
@@ -4062,7 +4261,7 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
       onImported(channel.kind, result);
       setSelectedKind(null);
     } catch (importError) { setError(importError.message); }
-    finally { setImporting(null); }
+    finally { importingRef.current = false; setImporting(null); }
   };
   // 磁贴渠道清单：默认顺序 = CLI 订阅 → Copilot → DeepSeek → Z.ai → Kimi 订阅 → MiniMax → Grok Bot → Xiaomi MiMo → wlbclub
   // → 其它 API / 中转厂商；用户拖过的自定义顺序（settings.providerOrder）叠在最前
@@ -4163,7 +4362,28 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
   };
   const selected = tiles.find((channel) => channel.kind === selectedKind && !channel.kimi && !channel.copilot && !channel.api && !channel.mimo) || null;
   return <div className="modal-backdrop" onClick={onClose}><div className="modal compact-modal import-modal kimi-qr-modal import-window" onClick={(event) => event.stopPropagation()}>
-    {mimoLoginOpen
+    {antigravityEntry === 'choose'
+      ? <AntigravityEntryChooser
+        info={(logins || {}).antigravity || { ok: false }}
+        already={collected.has(`antigravity|${(logins || {}).antigravity?.fingerprint}`)}
+        relogin={reloginAccount?.providerId === 'antigravity'}
+        canOauth={Boolean(bridge?.startAntigravityLogin)}
+        onLocal={() => { setError(''); setAntigravityEntry(null); setSelectedKind('antigravity'); }}
+        onOauth={() => { setError(''); setAntigravityEntry('oauth'); }}
+        onBack={() => (reloginAccount?.providerId === 'antigravity' ? onClose() : setAntigravityEntry(null))}
+      />
+      : antigravityEntry === 'oauth'
+      ? <AntigravityOAuthPanel
+        mode={reloginAccount?.providerId === 'antigravity' ? 'relogin' : 'import'}
+        reloginAccount={reloginAccount?.providerId === 'antigravity' ? reloginAccount : null}
+        exitLabel="返回"
+        onExit={() => setAntigravityEntry('choose')}
+        onFinish={() => { setAntigravityEntry(null); if (reloginAccount?.providerId === 'antigravity') onClose(); }}
+        onImported={(_kind, result) => {
+          onImported('antigravity', result);
+        }}
+      />
+      : mimoLoginOpen
       ? <MimoBrowserLoginPanel mode="import" exitLabel="返回" onExit={() => setMimoLoginOpen(false)} onFinish={() => setMimoLoginOpen(false)} onImported={(_kind, result) => {
         setImported((old) => ({ ...old, mimo: true }));
         onImported('mimo', result);
@@ -4211,7 +4431,7 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
                 </div>
               </div>
               <div className="modal-actions">
-                <button type="button" className="outline-button" disabled={busy} onClick={() => { setError(''); if (reloginChannel) onClose(); else setSelectedKind(null); }}>{reloginChannel ? '取消' : '返回'}</button>
+                <button type="button" className="outline-button" disabled={busy} onClick={() => { setError(''); if (channel.kind === 'antigravity') { setSelectedKind(null); setAntigravityEntry('choose'); } else if (reloginChannel) onClose(); else setSelectedKind(null); }}>{channel.kind === 'antigravity' ? '返回' : (reloginChannel ? '取消' : '返回')}</button>
                 <button type="button" className="primary-button" disabled={detecting || !info.ok || busy} onClick={() => importOne(channel, draft)}>{busy ? '正在导入…' : (reloginChannel ? '重新导入' : '完成导入')}</button>
               </div>
             </>;
@@ -4223,7 +4443,6 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
           {logins && <div className="import-grid" ref={gridRef}>{tiles.map((channel) => {
             const provider = providers?.find((item) => item.id === channel.providerId);
             const tileProps = {
-              key: channel.kind,
               'data-provider-id': channel.kind,
               className: `import-tile ${dragId === channel.kind ? 'is-dragging' : ''} ${overId === channel.kind ? 'is-over' : ''}`,
               onPointerDown: (event) => onTilePointerDown(event, channel),
@@ -4231,32 +4450,42 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
             if (channel.kimi) {
               const done = imported['kimi-subscription'];
               const title = done ? 'Kimi 订阅 · 本次已导入' : 'Kimi 订阅 · 扫码登录含月订阅额度，也可 API Key 登录（无月额度），点击选择';
-              return <button type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) setKimiEntry('choose'); }}>
+              return <button key={channel.kind} type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) setKimiEntry('choose'); }}>
                 <Logo provider={provider} interactive={false} />
               </button>;
             }
             if (channel.mimo) {
               const done = imported.mimo;
               const title = done ? 'Xiaomi MiMo · 本次已导入' : 'Xiaomi MiMo Token Plan · 浏览器登录小米账号，读取套餐 Credits 额度（自动区分包月 / 包年），点击登录';
-              return <button type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) { setError(''); setMimoLoginOpen(true); } }}>
+              return <button key={channel.kind} type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) { setError(''); setMimoLoginOpen(true); } }}>
                 <Logo provider={provider} interactive={false} />
               </button>;
             }
             if (channel.copilot) {
               const done = imported.copilot;
               const title = done ? 'GitHub Copilot · 本次已导入' : 'GitHub Copilot · 设备码授权 GitHub 账号，读取「补充请求」月度额度，点击导入';
-              return <button type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) setCopilotOpen(true); }}>
+              return <button key={channel.kind} type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) setCopilotOpen(true); }}>
                 <Logo provider={provider} interactive={false} />
               </button>;
             }
             if (channel.api) {
               const title = `${channel.name} · API / 中转接口，填写地址与凭据`;
-              return <button type="button" {...tileProps} title={title} aria-label={title} onClick={() => { if (!dragMovedRef.current) { setError(''); setApiProviderId(channel.kind); } }}>
+              return <button key={channel.kind} type="button" {...tileProps} title={title} aria-label={title} onClick={() => { if (!dragMovedRef.current) { setError(''); setApiProviderId(channel.kind); } }}>
                 <Logo provider={provider} interactive={false} />
               </button>;
             }
             const info = (logins || {})[channel.kind] || { ok: false };
             const already = collected.has(`${channel.kind}|${info.fingerprint}`);
+            if (channel.kind === 'antigravity' && bridge?.startAntigravityLogin) {
+              const title = info.ok
+                ? (already
+                  ? `${channel.name} · 本机登录（${info.display || '已保存'}）已收录，点击可独立登录第 2 个 Google 账号`
+                  : `${channel.name} · 已检测到本机登录（${info.display || '已登录'}），点击导入或独立登录多账号`)
+                : `${channel.name} · 点击独立登录 Google 账号（支持多账号同时监控）`;
+              return <button key={channel.kind} type="button" {...tileProps} title={title} aria-label={title} onClick={() => { if (!dragMovedRef.current) { setError(''); setAntigravityEntry('choose'); } }}>
+                <Logo provider={provider} interactive={false} />
+              </button>;
+            }
             const done = imported[channel.kind] || already;
             const reloginChannel = reloginAccount && (reloginAccount.providerId === channel.providerId);
             const usable = info.ok && !done;
@@ -4265,7 +4494,7 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
               : info.ok
                 ? `${channel.name} · ${channel.hint}（标识：${info.display || '已登录'}），点击${reloginChannel ? '重新导入' : '导入'}`
                 : `${channel.name} · 未检测到本机登录：请先完成${channel.hint}（${channel.path}）`;
-            return <button type="button" {...tileProps} className={`${tileProps.className} ${usable ? '' : 'is-disabled'}`} title={title} aria-label={title} onClick={() => { if (usable && !dragMovedRef.current) { setError(''); setSelectedKind(channel.kind); } }}>
+            return <button key={channel.kind} type="button" {...tileProps} className={`${tileProps.className} ${usable ? '' : 'is-disabled'}`} title={title} aria-label={title} onClick={() => { if (usable && !dragMovedRef.current) { setError(''); setSelectedKind(channel.kind); } }}>
               <Logo provider={provider} interactive={false} />
             </button>;
           })}</div>}

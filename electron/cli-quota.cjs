@@ -5,7 +5,8 @@
 // - Gemini: ~/.gemini/oauth_creds.json → cloudcode-pa.googleapis.com 两步查询（按模型分桶）
 // - Kimi:   扫码登录的网页会话快照 → www.kimi.com GetSubscriptionStats（5小时/7天/月度，含月额度）
 // token 过期时用账号快照里的 refresh_token 自动续期（见 cli-auth.cjs），无需 CLI 在场。
-const { resolveCliAuth, refreshTokenOf, accessTokenExpiryMs, fetchWithCliAuth, claudeOauthOf } = require('./cli-auth.cjs');
+const { SNAPSHOT_KEY, parseCliSnapshot, resolveCliAuth, refreshTokenOf, accessTokenExpiryMs, fetchWithCliAuth, claudeOauthOf, cliIdentity, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
+const { queryAntigravityViaCli } = require('./antigravity-cli.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -226,7 +227,18 @@ const agyClusterReading = (entries) => {
   return best;
 };
 
+// 从 agy usage / summary 的组描述（"Models within this group: Gemini 4 Neon, Claude Opus 5.5"）提取成员模型名单；
+// 注意模型名含小数点（5.5 / 2.5），不能以普通点号截断，只剥离行尾句点
+const agyModelsFromDescription = (description) => {
+  const match = /Models within this group:\s*([^\r\n]+)/i.exec(String(description || ''));
+  if (!match) return [];
+  const raw = match[1].replace(/\.(?:\s+.*)?$/, '');
+  return [...new Set(raw.split(',').map((item) => item.trim()).filter(Boolean))];
+};
+
 // 纯解析：models + summary 两个响应 → 池窗口 meters（成员模型名单挂在 meter.models）。
+// 兼容 daemon / cloudcode（camelCase：displayName / remainingFraction / resetTime）
+// 与官方 agy usage --output-format json（snake_case：name / remaining_fraction / reset_time）。
 // 同一池键只留第一个桶组（重复组 / 撞 slug 的两个特例组不会产生重复窗口键）
 function buildAntigravityWindows(modelsPayload, summaryPayload, meter) {
   const models = agyModelEntries(modelsPayload);
@@ -237,27 +249,32 @@ function buildAntigravityWindows(modelsPayload, summaryPayload, meter) {
   const meters = [];
   const seenPools = new Set();
   for (const group of summaryPayload?.groups || []) {
-    const poolKey = agyPoolKeyOf(group?.displayName);
+    const groupDisplayName = String(group?.displayName || group?.name || '');
+    const poolKey = agyPoolKeyOf(groupDisplayName);
     if (seenPools.has(poolKey)) continue; // 同键池已入列，跳过重复组
     seenPools.add(poolKey);
-    // 成员归属：静态家族池按 family；动态特例池（如 Gemini 4 Argon）按组名判 family
+    // 成员归属：静态家族池按 family；动态特例池（如 Gemini 4 Argon）按组名判 family；
+    // agy usage 单接口模式没有独立 modelsPayload 时，从 group.description 提取成员名单
     const family = poolKey === AGY_POOL_KEYS.gemini ? 'gemini'
       : poolKey === AGY_POOL_KEYS.claudegpt ? 'claudegpt'
-        : /argon/i.test(String(group?.displayName || '')) ? 'argon' : null;
+        : /argon/i.test(groupDisplayName) ? 'argon' : null;
+    const fromModels = family ? membersOf(family) : [];
+    const members = fromModels.length ? fromModels : agyModelsFromDescription(group?.description);
     // 同一池的桶按 5h → weekly 排（Google 实测常把 weekly 排在前面）
     const poolMeters = [];
     for (const bucket of group?.buckets || []) {
       if (bucket?.disabled) continue;
       const window = agyWindowOf(bucket);
       if (!window) continue;
-      const remaining = bucket.remainingFraction === undefined ? 0 : Number(bucket.remainingFraction);
+      const rawFraction = bucket.remainingFraction !== undefined ? bucket.remainingFraction : bucket.remaining_fraction;
+      const remaining = rawFraction === undefined || rawFraction === null ? 0 : Number(rawFraction);
       if (!Number.isFinite(remaining)) continue;
-      const members = family ? membersOf(family) : [];
+      const resetAt = bucket.resetTime || bucket.reset_time || null;
       poolMeters.push({
         order: window.order,
-        meter: meter(`${poolKey}${window.suffix}`, Math.max(0, Math.min(100, remaining * 100)), 100, '%', bucket.resetTime || null, {
+        meter: meter(`${poolKey}${window.suffix}`, Math.max(0, Math.min(100, remaining * 100)), 100, '%', resetAt, {
           // 静态家族池的 label 由 windowCatalog 提供；动态池（如 Gemini 4 Argon）把 label 随 meter 下发
-          ...(Object.values(AGY_POOL_KEYS).includes(poolKey) ? {} : { label: `${String(group?.displayName || poolKey)} · ${window.label}` }),
+          ...(Object.values(AGY_POOL_KEYS).includes(poolKey) ? {} : { label: `${groupDisplayName || poolKey} · ${window.label}` }),
           ...(members.length ? { models: members } : {}),
         }),
       });
@@ -347,14 +364,74 @@ async function queryAntigravityDaemonQuota(fetcher, meter) {
   throw lastError || new Error('没有运行中的 Antigravity 桌面版守护进程');
 }
 
+// 本地守护进程归属校验：daemon 永远返回桌面版当前登录那一个账号的额度。
+// 必须拿到当前目标账号指纹并与「本机桌面版」凭据（Windows 凭据管理器 gemini:antigravity）
+// 严格匹配才允许回落读 daemon；CLI 文件登录（可能是另一账号）或无法证实归属时一律禁止，杜绝串号。
+const canUseLocalAntigravityDaemon = (resolved, ctx = {}) => {
+  if (!resolved?.auth) return false;
+  const accountFp = cliIdentity('antigravity', resolved.auth)?.fingerprint;
+  if (!accountFp) return false;
+  const desktopAuth = typeof ctx.readDesktopLiveAuth === 'function'
+    ? ctx.readDesktopLiveAuth()
+    : typeof ctx.readLiveAuth === 'function'
+      ? ctx.readLiveAuth('antigravity')
+      : agyAuthHelpers.readAntigravityDesktopLiveAuth();
+  const desktopFp = desktopAuth && cliIdentity('antigravity', desktopAuth)?.fingerprint;
+  return Boolean(desktopFp && accountFp === desktopFp);
+};
+
 async function queryAntigravityQuota(fetcher, meter, timeoutMs = DEFAULT_TIMEOUT_MS, ctx = {}) {
-  // 优先本地守护进程：桌面版运行时直接给付费档全量视图（含 Gemini 周池与 Argon
-  // 独立池），不需要 Google 凭据；桌面版没开（或接口异常）回落 cloudcode 直查
-  try {
-    return await queryAntigravityDaemonQuota(fetcher, meter);
-  } catch { /* 回落直查 */ }
-  const resolved = resolveCliAuth('antigravity', ctx.variables);
-  if (!resolved) throw reauthRequiredError('未检测到 Antigravity 登录。请先在 Antigravity 桌面版或 CLI 登录 Google 账号，再到「设置 → 账号与凭据」导入本机登录保存为独立账号快照');
+  // 1. 先解析当前目标账号自己的凭据（绝不能在未知目标账号前无条件读本机共享 daemon）；
+  // 若该账号明确保存过快照槽位（包括空字符串或损坏 JSON），严禁回落到本机 live 登录或共享 daemon（杜绝串号）
+  const hasSnapshotSlot = Boolean(ctx.variables && Object.prototype.hasOwnProperty.call(ctx.variables, SNAPSHOT_KEY) && ctx.variables[SNAPSHOT_KEY] !== undefined);
+  const resolved = hasSnapshotSlot
+    ? (() => {
+      const snapshot = parseCliSnapshot('antigravity', ctx.variables);
+      return snapshot ? { source: 'snapshot', auth: snapshot } : null;
+    })()
+    : resolveCliAuth('antigravity', ctx.variables);
+  if (!resolved) {
+    throw reauthRequiredError(hasSnapshotSlot
+      ? '该 Antigravity 账号的登录快照已损坏或无效，请重新登录或重新导入该账号'
+      : '未检测到 Antigravity 登录。请先在 Antigravity 桌面版或 CLI 登录 Google 账号，或使用「独立 Google 登录」添加账号');
+  }
+
+  // 2. 首选官方 agy CLI 隔离查询（agy >= 1.5.16，AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1）：
+  // 每个账号用临时隔离 HOME + 自身快照文件查询，不碰系统凭据管理器、不串号、
+  // 桌面版开不开都能拿到完整付费档全量视图，且全程走官方 CLI 避免裸调内部 API 的风控风险。
+  if (ctx.agyCli !== false) {
+    let cliResult;
+    try {
+      const cliOptions = {
+        timeoutMs,
+        proxyConfig: ctx.proxyConfig,
+        manual: Boolean(ctx.manual),
+        ...(ctx.agyCli && typeof ctx.agyCli === 'object' ? ctx.agyCli : {}),
+      };
+      cliResult = await queryAntigravityViaCli(resolved.auth, cliOptions);
+    } catch (error) {
+      if (error?.refreshedAuth && ctx.onAuthUpdate) {
+        try { await ctx.onAuthUpdate('antigravity', error.refreshedAuth, resolved.auth, resolved.source); } catch {}
+      }
+      throw error;
+    }
+    if (cliResult?.ok) {
+      if (cliResult.refreshedAuth && ctx.onAuthUpdate) {
+        await ctx.onAuthUpdate('antigravity', cliResult.refreshedAuth, resolved.auth, resolved.source);
+      }
+      return buildAntigravityWindows(null, cliResult.summary, meter);
+    }
+  }
+
+  // 3. 回落一（未安装 agy CLI 或版本 < 1.5.16）：仅当目标账号与本机活跃登录一致时
+  // 才允许读取桌面版守护进程，杜绝多账号串号
+  if (canUseLocalAntigravityDaemon(resolved, ctx)) {
+    try {
+      return await queryAntigravityDaemonQuota(fetcher, meter);
+    } catch { /* 回落直查 */ }
+  }
+
+  // 4. 回落二：CloudCode HTTP 直查（仅在无 agy CLI 且无匹配守护进程时作为最后兜底）
   const expiry = accessTokenExpiryMs('antigravity', resolved.auth);
   if (expiry && expiry < Date.now() && !refreshTokenOf('antigravity', resolved.auth)) {
     throw reauthRequiredError('Antigravity 访问令牌已过期且无法自动续期，请重新登录后再次导入');

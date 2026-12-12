@@ -16,7 +16,10 @@ const { mergeMainOwnedUsageConnections } = require('./provider-usage-state.cjs')
 const { createCliUsageService } = require('./cli-usage/index.cjs');
 const { UsageSyncService } = require('./usage-sync/index.cjs');
 const { buildExportPackage, validateExportPackage, mergeImportPackage } = require('./import-export.cjs');
-const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth } = require('./cli-auth.cjs');
+const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
+const { startAntigravityCliLogin, sweepStaleUsageHomes, clearAntigravitySignInHold, proxyConfigFromElectronResolved } = require('./antigravity-cli.cjs');
+// Antigravity 独立登录（agy acp --login）会话：key → { url, finish, cancel, auth?, display?, fingerprint?, createdAt }
+const antigravityPendingLogins = new Map();
 const { nextResetAlignedAt, dueResetAlignedAccounts } = require('./reset-aligned.cjs');
 const {
   fetchDeepSeekUsage,
@@ -436,6 +439,10 @@ const persistCliAuthUpdate = (accountId, { kind, next, previous, source }) => {
       let current = null;
       try { current = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch {}
       if (!current || authVersionMatches(kind, current, previous)) {
+        // Antigravity 的 refresh_token 不轮换：防并发轮询里旧续期覆盖已落盘的更新 access_token
+        const currentExp = kind === 'antigravity' ? Number(current?.expiry_date || 0) : 0;
+        const nextExp = kind === 'antigravity' ? Number(next?.expiry_date || 0) : 0;
+        if (kind === 'antigravity' && currentExp > 0 && nextExp > 0 && nextExp < currentExp) return;
         store.saveCredential(accountId, '', { [SNAPSHOT_KEY]: JSON.stringify(next) });
       } else if (!authVersionMatches(kind, current, next)) {
         return;
@@ -453,6 +460,10 @@ const persistCliAuthUpdate = (accountId, { kind, next, previous, source }) => {
         && !authVersionMatches(kind, current, next)) {
         store.saveCredential(accountId, '', { [SNAPSHOT_KEY]: JSON.stringify(next) });
       }
+    } else if (kind === 'antigravity' && source === 'live') {
+      // 无快照的本机 live 镜像账号：续期后的新 access_token 仅做进程内内存缓存，
+      // 既不篡改桌面版私有凭据管理器，也避免每轮巡检在隔离临时目录里反复刷新
+      agyAuthHelpers.cacheAntigravityLiveRefresh(previous, next);
     }
     writeLiveIfCurrent(kind, previous, next);
     refreshLiveIdentities();
@@ -526,6 +537,19 @@ function currentProxyConfig() {
 function applyProxySetting() {
   return session.defaultSession.setProxy(currentProxyConfig())
     .catch((error) => console.error('[Quota Desk] 应用代理设置失败', error.message));
+}
+
+// 为 agy CLI 子进程解析最终代理：manual/direct 原样透传；system 模式借 Electron 的
+// resolveProxy 解析系统代理/PAC（避免纯系统代理环境下子进程直连超时）
+async function resolveAgyProxyConfig() {
+  const config = currentProxyConfig();
+  if (config.mode !== 'system') return config;
+  try {
+    const resolved = await session.defaultSession.resolveProxy('https://daily-cloudcode-pa.googleapis.com/');
+    return proxyConfigFromElectronResolved(resolved);
+  } catch {
+    return config;
+  }
 }
 
 const sendState = (state) => {
@@ -1523,13 +1547,18 @@ const mergePolledAccounts = (latestAccounts, polled, originals = []) => {
 // 失败（通行证也失效）才标记 reauth_required 交还错误，由界面提示重新连接。
 // 续期尝试按账号节流：通行证已死时避免每轮巡检都空开 15 秒隐藏窗口。
 const MIMO_SILENT_RENEWAL_INTERVAL_MS = 30 * 60 * 1000;
-const queryAccountWithSilentRenewal = async (account, provider) => {
+const queryAccountWithSilentRenewal = async (account, provider, options = {}) => {
+  const agyProxy = (provider?.requestConfig?.adapterMode || provider?.adapter) === 'antigravity'
+    ? await resolveAgyProxyConfig()
+    : undefined;
   const run = () => {
     const secrets = store.getSecrets(account.id);
     return queryAccount(account, provider, secrets.credential, net.fetch, secrets.variables, {
       onCliAuth: ({ kind, next, previous, source }) => persistCliAuthUpdate(account.id, { kind, next, previous, source }),
       // 网络重试时重新读凭据：上一次尝试可能已续期并轮换 refresh_token，继续用旧值会被判复用
       getSecretVariables: () => store.getSecrets(account.id).variables,
+      proxyConfig: agyProxy,
+      manual: Boolean(options.manual),
     });
   };
   try {
@@ -1555,7 +1584,7 @@ const queryAccountWithSilentRenewal = async (account, provider) => {
   }
 };
 
-async function pollState(accountIds = null) {
+async function pollState(accountIds = null, options = {}) {
   const current = migrateState(store.loadState());
   if (!current) throw new Error('桌面状态尚未初始化');
   pollInProgress = true;
@@ -1573,7 +1602,7 @@ async function pollState(accountIds = null) {
       return { ...account, status: 'warning', lastError: '找不到厂商配置', lastChecked: new Date().toISOString() };
     }
     try {
-      const windows = await queryAccountWithSilentRenewal(account, provider);
+      const windows = await queryAccountWithSilentRenewal(account, provider, options);
       const checkedAt = new Date().toISOString();
       // 查询成功后刷新身份信息（续期后的最新凭据重新解析一次）
       const identityPatch = cliIdentityPatch(account, provider.requestConfig?.adapterMode, store.getSecrets(account.id));
@@ -1608,6 +1637,8 @@ async function pollState(accountIds = null) {
 // 在最近一个窗口重置点后约一分钟（见 reset-aligned.cjs）单独拉一次「刚重置」的账号，
 // 新周期数据、悬浮窗显示与浪费统计的周期归档都能在重置点后第一时间落位。调度只认
 // 「未来」的重置点：点名拉过之后新数据的 resetAt 指向下一周期，不会形成轮询循环。
+// Node setTimeout 延迟上限为 32 位有符号整数（约 24.8 天）；包年窗口重置点超出该值会溢出回退成 1ms 死循环
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
 let resetAlignedTimer = null;
 const scheduleResetAlignedPoll = (stateSnapshot = null) => {
   if (resetAlignedTimer) { clearTimeout(resetAlignedTimer); resetAlignedTimer = null; }
@@ -1619,7 +1650,7 @@ const scheduleResetAlignedPoll = (stateSnapshot = null) => {
     const ids = dueResetAlignedAccounts(store.loadState());
     const run = ids.length ? pollState(ids) : Promise.resolve();
     run.catch(() => {}).finally(() => scheduleResetAlignedPoll());
-  }, Math.max(0, next.at - Date.now()));
+  }, Math.min(MAX_TIMEOUT_DELAY_MS, Math.max(0, next.at - Date.now())));
   resetAlignedTimer.unref?.();
 };
 
@@ -1950,8 +1981,8 @@ function registerIpc() {
     return store.saveCredential(accountId, String(credential).trim(), variables);
   });
   ipcMain.handle('credential:delete', (_event, accountId) => deleteAccountLocalData(String(accountId || '')));
-  ipcMain.handle('quota:poll-all', () => pollState());
-  ipcMain.handle('quota:poll-account', (_event, accountId) => pollState([accountId]));
+  ipcMain.handle('quota:poll-all', () => pollState(null, { manual: true }));
+  ipcMain.handle('quota:poll-account', (_event, accountId) => pollState([accountId], { manual: true }));
   ipcMain.handle('history:get', (_event, accountId) => store.getHistory(String(accountId || ''), historyRetentionDays()));
   ipcMain.handle('remote:get-status', () => remoteViewStatus());
   ipcMain.handle('remote:set-enabled', async (_event, enabled) => {
@@ -2203,9 +2234,11 @@ function registerIpc() {
     const currentProvider = currentAccount && (current?.providers || []).find((item) => item.id === currentAccount.providerId);
     const cliKind = currentAccount && (currentProvider?.requestConfig?.adapterMode || currentProvider?.adapter || currentProvider?.id);
     if (cliKind && CLI_KINDS.includes(cliKind)) {
-      clearCooldownForAuth(cliKind, resolveCliAuth(cliKind, store.getSecrets(accountId).variables)?.auth);
+      const resolvedAuth = resolveCliAuth(cliKind, store.getSecrets(accountId).variables)?.auth;
+      clearCooldownForAuth(cliKind, resolvedAuth);
+      if (cliKind === 'antigravity') clearAntigravitySignInHold(resolvedAuth);
     }
-    const state = await pollState([accountId]);
+    const state = await pollState([accountId], { manual: true });
     const account = state.accounts.find((item) => item.id === accountId);
     if (!account) throw new Error('找不到要测试的账号');
     return {
@@ -2231,11 +2264,16 @@ function registerIpc() {
     }
     const checkedAt = new Date().toISOString();
     try {
+      const agyProxy = (provider?.requestConfig?.adapterMode || provider?.adapter) === 'antigravity'
+        ? await resolveAgyProxyConfig()
+        : undefined;
       const windows = await queryAccount({ ...(account || {}), providerId }, provider, secret, net.fetch, secrets, {
         // 已保存的账号在草稿测试中续期成功也要落盘，避免白白消耗一次 refresh；
         // 重试时同样重取凭据，防止用已轮换的旧 refresh_token 二次续期
         onCliAuth: accountId ? ({ kind, next, previous, source }) => persistCliAuthUpdate(accountId, { kind, next, previous, source }) : undefined,
         getSecretVariables: accountId ? () => ({ ...store.getSecrets(accountId).variables, ...Object.fromEntries(Object.entries(secrets).filter(([, value]) => String(value || '').trim())) }) : undefined,
+        proxyConfig: agyProxy,
+        manual: true,
       });
       return { ok: true, message: formatWindowSummary(windows), checkedAt };
     } catch (error) {
@@ -2278,9 +2316,9 @@ function registerIpc() {
   ipcMain.handle('app:set-auto-launch', (_event, enabled) => { const result = setAutoLaunch(enabled); refreshTray(); return result; });
   ipcMain.handle('app:set-auto-update', (_event, enabled) => { setAutoUpdateEnabled(Boolean(enabled)); return true; });
   // 从本机 CLI 登录导入：把当前 live 登录快照为独立账号（多账号监控的基础）。
-  // 只下发指纹/展示名，token 全程留在主进程
+  // 只下发指纹/展示名，token 全程留在主进程；force: true 绕过 60 秒凭据管理器缓存，刚切号立刻可见
   ipcMain.handle('cli:read-live', () => Object.fromEntries(CLI_KINDS.map((kind) => {
-    const auth = readLiveAuth(kind);
+    const auth = readLiveAuth(kind, { force: true });
     const identity = auth && cliIdentity(kind, auth);
     return [kind, identity ? { ok: true, display: identity.display, fingerprint: identity.fingerprint } : { ok: false }];
   })));
@@ -2290,13 +2328,14 @@ function registerIpc() {
     if (!state) throw new Error('桌面状态尚未初始化');
     const provider = (state.providers || []).find((item) => item.id === kind);
     if (!provider) throw new Error(`找不到厂商配置：${kind}`);
-    const auth = readLiveAuth(kind);
+    const auth = readLiveAuth(kind, { force: true });
     const identity = auth && cliIdentity(kind, auth);
     if (!identity) {
       throw new Error(kind === 'codex'
         ? '本机没有可导入的 Codex ChatGPT 登录（当前可能切到了中转 profile，请先切回官方登录再导入）'
         : `本机没有可导入的 ${provider.name} 登录，请先在对应 CLI 登录`);
     }
+    if (kind === 'antigravity') clearAntigravitySignInHold(auth);
     const reloginId = String(options?.accountId || '').trim();
     if (reloginId) {
       const target = (state.accounts || []).find((account) => account.id === reloginId && account.providerId === kind);
@@ -2307,27 +2346,57 @@ function registerIpc() {
       store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
-      const nextIdentity = (!target.identity || target.identity.startsWith('…')) ? (identity.display || target.identity) : target.identity;
+      const switchedAccount = Boolean(identity.fingerprint && target.cliFingerprint && identity.fingerprint !== target.cliFingerprint);
+      const nextIdentity = (switchedAccount || !target.identity || target.identity.startsWith('…'))
+        ? (identity.display || target.identity)
+        : target.identity;
       const updatedAccounts = (state.accounts || []).map((account) => account.id === reloginId
         ? {
           ...account,
           identity: nextIdentity,
+          ...(switchedAccount ? { identityLocked: false } : {}),
           ...(customName ? { name: customName } : {}),
           ...(customTags ? { tags: customTags } : {}),
           cliAuthSource: 'snapshot',
           cliFingerprint: identity.fingerprint,
           status: 'active',
+          authStatus: null,
           lastError: null,
         }
         : account);
       const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
       sendState(saved);
-      await pollState([reloginId]).catch(() => {});
+      await pollState([reloginId], { manual: true }).catch(() => {});
       return { imported: 1, duplicate: false, relogin: true, name: customName || target.name, display: identity.display || '', state: migrateState(store.loadState()) };
     }
-    // 指纹去重：同一登录已收录为独立账号时不重复导入
+    // 指纹去重：同一登录已收录为独立账号时不重复导入；若存在同指纹的本机 live 镜像账号（如历史 Antigravity），原地升级为快照
     const existing = (state.accounts || []).find((account) => account.providerId === kind && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
     if (existing) return { imported: 0, duplicate: true, name: existing.name, state: migrateState(store.loadState()) };
+    const existingMirror = kind === 'antigravity'
+      ? (state.accounts || []).find((account) => account.providerId === kind && account.cliAuthSource === 'live' && account.cliFingerprint === identity.fingerprint)
+      : null;
+    if (existingMirror) {
+      store.saveCredential(existingMirror.id, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      const customName = String(options?.name || '').trim();
+      const customTags = Array.isArray(options?.tags) && options.tags.length ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
+      const updatedAccounts = (state.accounts || []).map((account) => account.id === existingMirror.id
+        ? {
+          ...account,
+          ...(customName ? { name: customName } : {}),
+          ...(customTags ? { tags: customTags } : {}),
+          identity: account.identity || identity.display || '',
+          cliAuthSource: 'snapshot',
+          cliFingerprint: identity.fingerprint,
+          status: 'active',
+          authStatus: null,
+          lastError: null,
+        }
+        : account);
+      const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
+      sendState(saved);
+      await pollState([existingMirror.id], { manual: true }).catch(() => {});
+      return { imported: 1, duplicate: false, upgraded: true, name: customName || existingMirror.name, display: identity.display || '', state: migrateState(store.loadState()) };
+    }
     const id = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     store.saveCredential(id, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
     const windowKeys = provider.requestConfig?.windows?.length ? provider.requestConfig.windows : ['five_hour', 'weekly'];
@@ -2351,7 +2420,152 @@ function registerIpc() {
     };
     const saved = store.saveState(cleanState({ ...state, accounts: [...(state.accounts || []), account] }));
     sendState(saved);
-    await pollState([id]).catch(() => {});
+    await pollState([id], { manual: true }).catch(() => {});
+    return { imported: 1, duplicate: false, name: account.name, display: identity.display || '', state: migrateState(store.loadState()) };
+  });
+  // ── Antigravity 独立 Google 账号登录（隔离 HOME + agy acp --login）──
+  // 无需在 Antigravity 桌面版切换账号即可直接收录第 2 个及更多 Google 账号；
+  // 令牌全程只留在主进程，渲染层只拿到 Google 登录链接与邮箱展示名。
+  const agyLoginCleaner = setInterval(() => {
+    for (const [key, entry] of antigravityPendingLogins) {
+      if (Date.now() - entry.createdAt > 15 * 60_000) {
+        entry.cancel?.().catch?.(() => {});
+        antigravityPendingLogins.delete(key);
+      }
+    }
+  }, 60_000);
+  agyLoginCleaner.unref?.();
+
+  ipcMain.handle('antigravity:login-start', async () => {
+    const proxyConfig = await resolveAgyProxyConfig();
+    const session = await startAntigravityCliLogin({ proxyConfig });
+    const key = crypto.randomBytes(12).toString('hex');
+    antigravityPendingLogins.set(key, { ...session, createdAt: Date.now() });
+    return { key, url: session.url };
+  });
+  ipcMain.handle('antigravity:login-submit', async (_event, key, code) => {
+    const k = String(key || '');
+    const entry = antigravityPendingLogins.get(k);
+    if (!entry || !entry.finish) throw new Error('登录会话已失效，请重新获取登录链接');
+    let result;
+    try {
+      result = await entry.finish(code);
+    } catch (error) {
+      antigravityPendingLogins.delete(k);
+      throw error;
+    }
+    const identity = result?.auth && cliIdentity('antigravity', result.auth);
+    if (!identity) {
+      antigravityPendingLogins.delete(k);
+      throw new Error('Google 授权信息不完整，请重新登录');
+    }
+    entry.auth = result.auth;
+    entry.display = identity.display;
+    entry.fingerprint = identity.fingerprint;
+    entry.finish = null;
+    entry.cancel = null;
+    return { ok: true, display: identity.display || '', fingerprint: identity.fingerprint };
+  });
+  ipcMain.handle('antigravity:login-cancel', async (_event, key) => {
+    const k = String(key || '');
+    const entry = antigravityPendingLogins.get(k);
+    antigravityPendingLogins.delete(k);
+    if (entry?.cancel) await entry.cancel().catch(() => {});
+    return true;
+  });
+  ipcMain.handle('antigravity:login-import', async (_event, key, options = {}) => {
+    const k = String(key || '');
+    const entry = antigravityPendingLogins.get(k);
+    antigravityPendingLogins.delete(k);
+    if (!entry?.auth) throw new Error('授权会话已失效，请重新获取登录链接');
+    const state = migrateState(store.loadState());
+    if (!state) throw new Error('桌面状态尚未初始化');
+    const provider = (state.providers || []).find((item) => item.id === 'antigravity');
+    if (!provider) throw new Error('找不到厂商配置：antigravity');
+    const identity = cliIdentity('antigravity', entry.auth);
+    if (!identity) throw new Error('Antigravity 授权信息不完整，请重新登录');
+    clearAntigravitySignInHold(entry.auth);
+    const reloginId = String(options?.accountId || '').trim();
+    if (reloginId) {
+      const target = (state.accounts || []).find((account) => account.id === reloginId && account.providerId === 'antigravity');
+      if (!target) throw new Error('找不到要重新登录的 Antigravity 账号');
+      const conflict = (state.accounts || []).find((account) => account.id !== reloginId
+        && account.providerId === 'antigravity' && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
+      if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
+      store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+      const customName = String(options?.name || '').trim();
+      const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
+      const switchedAccount = Boolean(identity.fingerprint && target.cliFingerprint && identity.fingerprint !== target.cliFingerprint);
+      const nextIdentity = (switchedAccount || !target.identity || target.identity.startsWith('…'))
+        ? (identity.display || target.identity)
+        : target.identity;
+      const updatedAccounts = (state.accounts || []).map((account) => account.id === reloginId
+        ? {
+          ...account,
+          identity: nextIdentity,
+          ...(switchedAccount ? { identityLocked: false } : {}),
+          ...(customName ? { name: customName } : {}),
+          ...(customTags ? { tags: customTags } : {}),
+          cliAuthSource: 'snapshot',
+          cliFingerprint: identity.fingerprint,
+          status: 'active',
+          authStatus: null,
+          lastError: null,
+        }
+        : account);
+      const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
+      sendState(saved);
+      await pollState([reloginId], { manual: true }).catch(() => {});
+      return { imported: 1, duplicate: false, relogin: true, name: customName || target.name, display: identity.display || '', state: migrateState(store.loadState()) };
+    }
+    const existing = (state.accounts || []).find((account) => account.providerId === 'antigravity' && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
+    if (existing) return { imported: 0, duplicate: true, name: existing.name, state: migrateState(store.loadState()) };
+    const existingMirror = (state.accounts || []).find((account) => account.providerId === 'antigravity' && account.cliAuthSource === 'live' && account.cliFingerprint === identity.fingerprint);
+    if (existingMirror) {
+      store.saveCredential(existingMirror.id, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+      const customName = String(options?.name || '').trim();
+      const customTags = Array.isArray(options?.tags) && options.tags.length ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
+      const updatedAccounts = (state.accounts || []).map((account) => account.id === existingMirror.id
+        ? {
+          ...account,
+          ...(customName ? { name: customName } : {}),
+          ...(customTags ? { tags: customTags } : {}),
+          identity: account.identity || identity.display || '',
+          cliAuthSource: 'snapshot',
+          cliFingerprint: identity.fingerprint,
+          status: 'active',
+          authStatus: null,
+          lastError: null,
+        }
+        : account);
+      const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
+      sendState(saved);
+      await pollState([existingMirror.id], { manual: true }).catch(() => {});
+      return { imported: 1, duplicate: false, upgraded: true, name: customName || existingMirror.name, display: identity.display || '', state: migrateState(store.loadState()) };
+    }
+    const id = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    store.saveCredential(id, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+    const windowKeys = provider.requestConfig?.windows?.length ? provider.requestConfig.windows : ['agy_gemini_5h', 'agy_gemini_7d', 'agy_claudegpt_5h', 'agy_claudegpt_7d'];
+    const customName = String(options?.name || '').trim();
+    const customTags = (Array.isArray(options?.tags) ? options.tags : []).map((tag) => String(tag).trim()).filter(Boolean);
+    const account = {
+      id,
+      providerId: 'antigravity',
+      name: customName || provider.name,
+      identity: identity.display || '',
+      tags: customTags,
+      cliAuthSource: 'snapshot',
+      cliFingerprint: identity.fingerprint,
+      windowKeys,
+      windows: [],
+      status: 'active',
+      lastError: null,
+      lastChecked: null,
+      lastTestAt: null,
+    };
+    const saved = store.saveState(cleanState({ ...state, accounts: [...(state.accounts || []), account] }));
+    sendState(saved);
+    await pollState([id], { manual: true }).catch(() => {});
     return { imported: 1, duplicate: false, name: account.name, display: identity.display || '', state: migrateState(store.loadState()) };
   });
   // ── GitHub Copilot 设备码登录（github.com OAuth Device Flow）──
@@ -2912,6 +3126,7 @@ if (!app.requestSingleInstanceLock()) {
     if (cycleRepair.repaired?.length) startupLog('ready: 周期档案修复', `${cycleRepair.repaired.length} 条失真记录已从备份恢复`);
     else if (cycleRepair.error) startupLog('ready: 周期档案修复失败', cycleRepair.error);
     await scrubLegacyProviderUsagePartitions();
+    sweepStaleUsageHomes().catch(() => {});
     applyProxySetting();
     refreshLiveIdentities();
     registerIpc();
@@ -2959,6 +3174,11 @@ app.on('before-quit', () => {
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   usageSync?.dispose();
   cliUsage?.dispose();
+  for (const [key, entry] of antigravityPendingLogins) {
+    entry.cancelSync?.();
+    entry.cancel?.().catch?.(() => {});
+    antigravityPendingLogins.delete(key);
+  }
   const usageAccountIds = new Set([
     ...providerUsageWindows.keys(),
     ...providerUsageSessions.keys(),

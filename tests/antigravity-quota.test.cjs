@@ -7,10 +7,11 @@ const { queryAccount } = require('../electron/poller.cjs');
 const { __antigravity } = require('../electron/cli-quota.cjs');
 const { builtinConfigs } = require('../electron/builtin-configs.cjs');
 const cliAuth = require('../electron/cli-auth.cjs');
+const agyCli = require('../electron/antigravity-cli.cjs');
 
 const { SNAPSHOT_KEY, cliIdentity, refreshCliAuth, __antigravity: agyAuthHelpers, __constants } = cliAuth;
 const { buildAntigravityWindows, AGY_HOST_PROD, AGY_HOST_DAILY } = __antigravity;
-const { antigravityAuthFromBlob } = agyAuthHelpers;
+const { antigravityAuthFromBlob, antigravityAuthToBlob } = agyAuthHelpers;
 
 const antigravityProvider = { id: 'antigravity', name: 'Antigravity', requestConfig: builtinConfigs.antigravity };
 const meter = (key, remaining, total = 100, unit = '%', resetAt = null, extra = {}) => ({ key, remaining, used: total - remaining, total, unit, resetAt, available: extra.available ?? true, ...extra });
@@ -88,7 +89,7 @@ const daemonModels = {
   },
 };
 
-test('本地守护进程：付费档全量 5 窗口（含 Gemini 周池与 Argon 独立周池），Argon 成员不混入 Gemini 池', async () => {
+test('本地守护进程（无 agy CLI 回落）：本机同账号走守护进程取付费档全量 5 窗口，Argon 成员不混入 Gemini 池', async () => {
   const previousHomedir = os.homedir;
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-daemon-'));
   try {
@@ -107,8 +108,15 @@ test('本地守护进程：付费档全量 5 窗口（含 Gemini 周池与 Argon
       }
       throw new Error(`不应有其它请求：${url}`);
     };
-    const snapshot = { access_token: 'ya.test', refresh_token: '1//test' };
-    const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) });
+    const snapshot = { access_token: 'ya.test', refresh_token: '1//test', email: 'same@example.com' };
+    const windows = await queryAccount(
+      { id: 'a1' },
+      antigravityProvider,
+      '',
+      fetcher,
+      { [SNAPSHOT_KEY]: JSON.stringify(snapshot) },
+      { agyCli: false, readLiveAuth: () => ({ access_token: 'ya.live', refresh_token: '1//live', email: 'same@example.com' }) },
+    );
 
     // 全部走本地 daemon，没有 cloudcode 请求
     assert.equal(seen.length, 2);
@@ -126,6 +134,40 @@ test('本地守护进程：付费档全量 5 窗口（含 Gemini 周池与 Argon
     assert.deepEqual(argon.models, ['Gemini 4 Argon (Low)']);
     // Argon 模型不进 Gemini 家族池成员
     assert.deepEqual(gemini5h.models, ['Gemini 4 Neon (Low)']);
+  } finally {
+    os.homedir = previousHomedir;
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('本地守护进程防串号：非本机当前登录账号绝不读桌面版守护进程，直接走自身快照', async () => {
+  const previousHomedir = os.homedir;
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-daemon-iso-'));
+  try {
+    os.homedir = () => tempHome;
+    const daemonDir = path.join(tempHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(path.join(daemonDir, 'hub_2726.json'), JSON.stringify({ pid: 1, httpPort: 2726, csrfToken: 'csrf-a' }));
+    const seen = [];
+    const fetcher = async (url) => {
+      seen.push(url);
+      if (url.startsWith('http://127.0.0.1:2726/')) throw new Error('不应命中 A 号的本地守护进程');
+      if (url.includes('loadCodeAssist')) return { ok: true, status: 200, json: async () => ({ cloudaicompanionProject: 'p-b' }) };
+      if (url.includes('fetchAvailableModels')) return { ok: true, status: 200, json: async () => modelsPayload };
+      if (url.includes('retrieveUserQuotaSummary')) return { ok: true, status: 200, json: async () => summaryPayload };
+      throw new Error(`意外请求：${url}`);
+    };
+    const snapshotB = { access_token: 'ya.b', refresh_token: '1//b', email: 'account-b@example.com' };
+    const windows = await queryAccount(
+      { id: 'b1' },
+      antigravityProvider,
+      '',
+      fetcher,
+      { [SNAPSHOT_KEY]: JSON.stringify(snapshotB) },
+      { agyCli: false, readLiveAuth: () => ({ access_token: 'ya.a', refresh_token: '1//a', email: 'account-a@example.com' }) },
+    );
+    assert.ok(seen.every((url) => !url.startsWith('http://127.0.0.1:')));
+    assert.deepEqual(windows.map((item) => item.key), ['agy_claudegpt_5h', 'agy_claudegpt_7d', 'agy_gemini_5h']);
   } finally {
     os.homedir = previousHomedir;
     fs.rmSync(tempHome, { recursive: true, force: true });
@@ -150,8 +192,15 @@ test('本地守护进程不可用时回落 cloudcode 直查', async () => {
       if (url.includes('retrieveUserQuotaSummary')) return { ok: true, status: 200, json: async () => summaryPayload };
       throw new Error(`意外的请求：${url}`);
     };
-    const snapshot = { access_token: 'ya.test', refresh_token: '1//test' };
-    const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) });
+    const snapshot = { access_token: 'ya.test', refresh_token: '1//test', email: 'same@example.com' };
+    const windows = await queryAccount(
+      { id: 'a1' },
+      antigravityProvider,
+      '',
+      fetcher,
+      { [SNAPSHOT_KEY]: JSON.stringify(snapshot) },
+      { agyCli: false, readLiveAuth: () => snapshot },
+    );
     assert.deepEqual(windows.map((item) => item.key), ['agy_claudegpt_5h', 'agy_claudegpt_7d', 'agy_gemini_5h']);
   } finally {
     os.homedir = previousHomedir;
@@ -213,7 +262,7 @@ test('账号查询：额度视图挂 CLI 默认项目（default-cli-project）�
       throw new Error(`意外的请求：${url}`);
     };
     const snapshot = { access_token: 'ya.test', refresh_token: '1//test', email: 'alone@example.com' };
-    const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) });
+    const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) }, { agyCli: false, readLiveAuth: () => null });
 
     // loadCodeAssist 走生产 host，额度两步走 daily host 且都挂默认项目
     assert.equal(seen.length, 3);
@@ -254,7 +303,7 @@ test('账号查询：默认项目文件缺失用常量兜底，被 4xx 拒绝时
       throw new Error(`意外的请求：${url}`);
     };
     const snapshot = { access_token: 'ya.test', refresh_token: '1//test' };
-    const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) });
+    const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) }, { agyCli: false, readLiveAuth: () => null });
     const famCalls = seen.filter((item) => item.url.includes('fetchAvailableModels'));
     assert.equal(famCalls.length, 2);
     assert.equal(famCalls[0].body.project, 'default-cli-project');
@@ -275,21 +324,46 @@ test('账号查询：summary 失败可容忍（逐模型读数兜底），401 �
     if (url.includes('retrieveUserQuotaSummary')) return { ok: false, status: 500, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => modelsPayload };
   };
-  const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) });
+  const windows = await queryAccount({ id: 'a1' }, antigravityProvider, '', fetcher, { [SNAPSHOT_KEY]: JSON.stringify(snapshot) }, { agyCli: false, readLiveAuth: () => null });
   assert.deepEqual(windows.map((item) => item.key), ['agy_gemini_5h', 'agy_claudegpt_5h']);
 
   // 无 refresh_token 的快照：401 不会触发续期，直接判凭据被拒
   await assert.rejects(
-    () => queryAccount({ id: 'a1' }, antigravityProvider, '', async () => ({ ok: false, status: 401, json: async () => ({}) }), { [SNAPSHOT_KEY]: JSON.stringify({ access_token: 'ya.expired' }) }),
+    () => queryAccount({ id: 'a1' }, antigravityProvider, '', async () => ({ ok: false, status: 401, json: async () => ({}) }), { [SNAPSHOT_KEY]: JSON.stringify({ access_token: 'ya.expired' }) }, { agyCli: false, readLiveAuth: () => null }),
     (error) => error.authStatus === 'reauth_required' && /Antigravity 凭据被拒绝/.test(error.message),
   );
 });
 
-test('凭据 blob 归一化：token + id_token_email → 扁平形态，空 token 视为未登录', () => {
-  assert.deepEqual(
-    antigravityAuthFromBlob({ token: { access_token: 'ya.a', refresh_token: '1//r', token_type: 'Bearer' }, auth_method: 'consumer', id_token_email: 'Alone@Example.com' }),
-    { access_token: 'ya.a', refresh_token: '1//r', email: 'alone@example.com' },
-  );
+test('凭据 blob 归一化与还原：保留 expiry / auth_method / token_type / writer_id，历史旧快照自动补过期时间促续期', () => {
+  const normalized = antigravityAuthFromBlob({
+    token: { access_token: 'ya.a', refresh_token: '1//r', token_type: 'Bearer', expiry: '2026-12-12T12:00:00Z', expires_in: 3599 },
+    auth_method: 'consumer',
+    id_token_email: 'Alone@Example.com',
+    writer_id: 'w-1',
+  });
+  assert.deepEqual(normalized, {
+    access_token: 'ya.a',
+    refresh_token: '1//r',
+    token_type: 'Bearer',
+    expiry: '2026-12-12T12:00:00.000Z',
+    expiry_date: Date.parse('2026-12-12T12:00:00Z'),
+    expires_in: 3599,
+    auth_method: 'consumer',
+    email: 'alone@example.com',
+    writer_id: 'w-1',
+  });
+  // 无损还原为 agy 识别的原生 JSON
+  const restored = antigravityAuthToBlob(normalized);
+  assert.equal(restored.token.access_token, 'ya.a');
+  assert.equal(restored.token.refresh_token, '1//r');
+  assert.equal(restored.token.expiry, '2026-12-12T12:00:00.000Z');
+  assert.equal(restored.auth_method, 'consumer');
+  assert.equal(restored.id_token_email, 'alone@example.com');
+  assert.equal(restored.writer_id, 'w-1');
+  // 历史旧快照（无 expiry，有 refresh_token）：还原时补过去时间促使 agy 首次运行换发并回写新 expiry
+  const legacyRestored = antigravityAuthToBlob({ access_token: 'ya.old', refresh_token: '1//old', email: 'old@example.com' });
+  assert.equal(legacyRestored.token.expiry, '2000-01-01T00:00:00Z');
+  assert.equal(legacyRestored.auth_method, 'consumer');
   assert.equal(antigravityAuthFromBlob({ token: {} }), null);
   assert.equal(antigravityAuthFromBlob(null), null);
 });
@@ -364,4 +438,350 @@ test('池化解析：重复的同名组只留第一个，不产生重复窗口�
   }, meter);
   assert.deepEqual(duplicated.map((item) => item.key), ['agy_gemini_7d']);
   assert.equal(duplicated[0].remaining, 50);
+});
+
+test('官方 agy CLI 多账号隔离查询：并发两号串行执行、各用隔离 HOME/token、续期 CAS 回写、透传代理与清洗环境', async () => {
+  agyCli.__test.resetCaches();
+  const realHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-real-home-'));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-iso-root-'));
+  try {
+    fs.mkdirSync(path.join(realHome, '.gemini', 'antigravity-cli'), { recursive: true });
+    fs.writeFileSync(path.join(realHome, '.gemini', 'antigravity-cli', 'installation_id'), 'inst-device-42\n');
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const runs = [];
+    const mockRunner = async (_binary, args, opts) => {
+      if (args[0] === '--version') return { code: 0, timedOut: false, stdout: '1.5.30\n', stderr: '' };
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((r) => setTimeout(r, 25));
+        const tokFile = path.join(opts.cwd, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+        const instFile = path.join(opts.cwd, '.gemini', 'antigravity-cli', 'installation_id');
+        const written = JSON.parse(fs.readFileSync(tokFile, 'utf8'));
+        const inst = fs.readFileSync(instFile, 'utf8').trim();
+        runs.push({ args, env: opts.env, email: written.id_token_email, refresh: written.token.refresh_token, inst });
+
+        // 模拟 A 号在执行中被 agy 自动续期并写回 token 文件
+        if (written.id_token_email === 'alpha@example.com') {
+          fs.writeFileSync(tokFile, JSON.stringify({
+            ...written,
+            token: { ...written.token, access_token: 'ya.alpha.refreshed', expiry: '2026-12-12T20:00:00Z' },
+          }));
+          return {
+            code: 0,
+            timedOut: false,
+            stderr: '',
+            stdout: JSON.stringify({
+              conversation_id: '',
+              status: 'SUCCESS',
+              num_turns: 0,
+              command: {
+                name: 'usage',
+                data: {
+                  groups: [
+                    {
+                      name: 'Gemini Models',
+                      description: 'Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen',
+                      buckets: [
+                        { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.18, reset_time: '2026-12-13T03:00:00Z' },
+                        { id: 'gemini-5h', window: '5h', remaining_fraction: 0.88, reset_time: '2026-12-12T15:00:00Z' },
+                      ],
+                    },
+                    {
+                      name: 'Gemini 4 Argon',
+                      buckets: [{ id: 'gemini-argon-wtu-weekly', window: 'weekly', remaining_fraction: 0.65, reset_time: '2026-12-18T00:00:00Z' }],
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        return {
+          code: 0,
+          timedOut: false,
+          stderr: '',
+          stdout: JSON.stringify({
+            conversation_id: '',
+            status: 'SUCCESS',
+            num_turns: 0,
+            command: {
+              name: 'usage',
+              data: {
+                groups: [
+                  {
+                    name: 'Gemini Models',
+                    description: 'Models within this group: Gemini 4 Neon',
+                    buckets: [
+                      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.92, reset_time: '2026-12-19T00:00:00Z' },
+                      { id: 'gemini-5h', window: '5h', remaining_fraction: 1 },
+                    ],
+                  },
+                  {
+                    name: 'Claude and GPT models',
+                    description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+                    buckets: [
+                      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.72, reset_time: '2026-12-19T05:00:00Z' },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const refreshedEvents = [];
+    const baseEnv = { PATH: process.env.PATH, GEMINI_API_KEY: 'should-be-scrubbed', GOOGLE_CLOUD_PROJECT: 'scrub-me' };
+    const snapA = { access_token: 'ya.alpha.old', refresh_token: '1//alpha', email: 'alpha@example.com', auth_method: 'consumer' };
+    const snapB = { access_token: 'ya.beta', refresh_token: '1//beta', email: 'beta@example.com', auth_method: 'consumer' };
+    const sharedOpts = {
+      proxyConfig: { proxyRules: 'http://127.0.0.1:7890' },
+      agyCli: { binaryPath: 'C:\\fake\\agy.exe', env: baseEnv, home: realHome, tempRoot, platform: 'win32', runner: mockRunner },
+      onCliAuth: (evt) => refreshedEvents.push(evt),
+    };
+
+    const [winA, winB] = await Promise.all([
+      queryAccount({ id: 'acc-a' }, antigravityProvider, '', async () => { throw new Error('不应走 HTTP'); }, { [SNAPSHOT_KEY]: JSON.stringify(snapA) }, sharedOpts),
+      queryAccount({ id: 'acc-b' }, antigravityProvider, '', async () => { throw new Error('不应走 HTTP'); }, { [SNAPSHOT_KEY]: JSON.stringify(snapB) }, sharedOpts),
+    ]);
+
+    // 1. 严格串行，同一时间只跑 1 个 agy
+    assert.equal(maxInFlight, 1);
+    assert.equal(runs.length, 2);
+    // 2. 环境隔离、自动更新禁用、设备指纹一致、代理透传、敏感变量已清洗
+    for (const run of runs) {
+      assert.deepEqual(run.args, ['usage', '--output-format', 'json']);
+      assert.equal(run.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+      assert.equal(run.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+      assert.equal(run.env.HOME, run.env.USERPROFILE);
+      assert.equal(run.env.HTTPS_PROXY, 'http://127.0.0.1:7890');
+      assert.equal(run.env.GEMINI_API_KEY, undefined);
+      assert.equal(run.env.GOOGLE_CLOUD_PROJECT, undefined);
+      assert.equal(run.inst, 'inst-device-42');
+    }
+    // 3. 两号结果完全独立，包含完整付费档池与从 description 提取的模型名单
+    assert.equal(winA.find((w) => w.key === 'agy_gemini_7d').remaining, 18);
+    assert.deepEqual(winA.find((w) => w.key === 'agy_gemini_7d').models, ['Gemini 4 Neon', 'Gemini 4 Hydrogen']);
+    assert.equal(winA.find((w) => w.key === 'agy_pool_gemini-4-argon_7d').remaining, 65);
+    assert.equal(winB.find((w) => w.key === 'agy_gemini_7d').remaining, 92);
+    assert.deepEqual(winB.find((w) => w.key === 'agy_claudegpt_7d').models, ['Claude Opus 5.5', 'Claude Sonnet 5.5']);
+    // 4. A 号续期的新 token 通过 onCliAuth 回写，B 号未变化不触发回写
+    assert.equal(refreshedEvents.length, 1);
+    assert.equal(refreshedEvents[0].account.id, 'acc-a');
+    assert.equal(refreshedEvents[0].next.access_token, 'ya.alpha.refreshed');
+    assert.equal(refreshedEvents[0].next.email, 'alpha@example.com');
+    // 5. 临时隔离目录已清理干净
+    assert.deepEqual(fs.readdirSync(tempRoot), []);
+  } finally {
+    fs.rmSync(realHome, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('官方 agy CLI 安全护栏：1.5.16 走 -p /usage、错误分类与失效熔断、误触模型轮次锁死二进制', async () => {
+  agyCli.__test.resetCaches();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-'));
+  try {
+    // 1.5.18 走 -p /usage --output-format json --print-timeout ... 且绝不带 --disable-slash-commands
+    let seenArgs = null;
+    const res1518 = await agyCli.queryAntigravityViaCli(
+      { access_token: 'ya.ok', refresh_token: '1//ok', email: 'u@example.com' },
+      {
+        binaryPath: '/fake/agy-1518',
+        version: '1.5.18',
+        tempRoot,
+        runner: async (_bin, args) => {
+          seenArgs = args;
+          return {
+            code: 0,
+            timedOut: false,
+            stderr: '',
+            stdout: JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets: [{ window: '5h', remaining_fraction: 0.5 }] }] } } }),
+          };
+        },
+      },
+    );
+    assert.equal(res1518.ok, true);
+    assert.equal(seenArgs[0], '-p');
+    assert.equal(seenArgs[1], '/usage');
+    assert.ok(!seenArgs.includes('--disable-slash-commands'));
+
+    // ToS 封禁与验证链接提取 + 失效熔断（第二次后台调用不再拉起子进程）
+    let spawnCount = 0;
+    const badAuth = { access_token: 'ya.banned', refresh_token: '1//banned', email: 'ban@example.com' };
+    const banRunner = async () => {
+      spawnCount += 1;
+      return { code: 1, timedOut: false, stdout: '', stderr: 'PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service.' };
+    };
+    await assert.rejects(
+      () => agyCli.queryAntigravityViaCli(badAuth, { binaryPath: '/fake/agy-1530', version: '1.5.30', tempRoot, runner: banRunner }),
+      (error) => error.authStatus === 'reauth_required' && /违反服务条款/.test(error.message),
+    );
+    assert.equal(spawnCount, 1);
+    assert.equal(agyCli.__test.hasSignInHold(badAuth), true);
+    // 后台再次轮询直接命中熔断，不再拉起 agy
+    await assert.rejects(
+      () => agyCli.queryAntigravityViaCli(badAuth, { binaryPath: '/fake/agy-1530', version: '1.5.30', tempRoot, runner: banRunner }),
+      (error) => error.authStatus === 'reauth_required',
+    );
+    assert.equal(spawnCount, 1);
+    // 手动刷新（manual: true）绕过熔断真试一次
+    await assert.rejects(
+      () => agyCli.queryAntigravityViaCli(badAuth, { binaryPath: '/fake/agy-1530', version: '1.5.30', tempRoot, manual: true, runner: banRunner }),
+      (error) => error.authStatus === 'reauth_required',
+    );
+    assert.equal(spawnCount, 2);
+
+    // VALIDATION_REQUIRED 提取真实链接（跳过 support.google.com）
+    const verify = agyCli.classifyAgyFailure('', 'VALIDATION_REQUIRED {"url":"https://support.google.com/help"} Please verify your account in your browser to continue: https://accounts.google.com/verify/abc');
+    assert.equal(verify.hold, true);
+    assert.match(verify.error.message, /https:\/\/accounts\.google\.com\/verify\/abc/);
+
+    // 误触发模型轮次（num_turns > 0）：立即锁死该二进制并返回 fallback
+    const billed = await agyCli.queryAntigravityViaCli(
+      { access_token: 'ya.turn', refresh_token: '1//turn' },
+      {
+        binaryPath: '/fake/agy-broken',
+        version: '1.5.22',
+        tempRoot,
+        runner: async () => ({ code: 0, timedOut: false, stderr: '', stdout: JSON.stringify({ status: 'SUCCESS', num_turns: 1, conversation_id: 'conv-1', response: 'hello' }) }),
+      },
+    );
+    assert.equal(billed.ok, false);
+    assert.equal(billed.fallback, true);
+    assert.equal(billed.reason, 'cli-model-turn');
+    // 第二次调用该锁死的二进制直接返回 cli-unsupported，不再执行 runner
+    let secondCalled = false;
+    const latched = await agyCli.queryAntigravityViaCli(
+      { access_token: 'ya.turn', refresh_token: '1//turn' },
+      {
+        binaryPath: '/fake/agy-broken',
+        version: '1.5.22',
+        tempRoot,
+        runner: async () => { secondCalled = true; return { code: 0, stdout: '', stderr: '' }; },
+      },
+    );
+    assert.equal(secondCalled, false);
+    assert.equal(latched.reason, 'cli-unsupported');
+
+    // 仅带 ISO expiry（无 expiry_date）且无 refresh_token 的过期快照：前置拦截，绝不拉起 agy
+    let expiredSpawned = false;
+    await assert.rejects(
+      () => agyCli.queryAntigravityViaCli(
+        { access_token: 'ya.expired', expiry: '2020-01-01T00:00:00Z' },
+        { binaryPath: '/fake/agy-1530', version: '1.5.30', tempRoot, runner: async () => { expiredSpawned = true; return { code: 0, stdout: '', stderr: '' }; } },
+      ),
+      (error) => error.authStatus === 'reauth_required' && /缺少 refresh_token/.test(error.message),
+    );
+    assert.equal(expiredSpawned, false);
+
+    // 损坏快照槽位（SNAPSHOT_KEY 存在但内容不可解析）：即使本机有桌面版 daemon 也绝不回落串号
+    const prevHome = os.homedir;
+    const daemonHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-corrupt-'));
+    try {
+      os.homedir = () => daemonHome;
+      const dDir = path.join(daemonHome, '.gemini', 'antigravity', 'daemon');
+      fs.mkdirSync(dDir, { recursive: true });
+      fs.writeFileSync(path.join(dDir, 'hub_2726.json'), JSON.stringify({ httpPort: 2726, csrfToken: 'c' }));
+      let daemonHit = false;
+      await assert.rejects(
+        () => queryAccount(
+          { id: 'corrupt-b' },
+          antigravityProvider,
+          '',
+          async () => { daemonHit = true; return { ok: true, status: 200, json: async () => ({ response: daemonSummary }) }; },
+          { [SNAPSHOT_KEY]: '{broken-json' },
+          { agyCli: false, readLiveAuth: () => null },
+        ),
+        (error) => error.authStatus === 'reauth_required',
+      );
+      assert.equal(daemonHit, false);
+
+      // 空字符串快照槽位同样严禁回落本机登录或桌面版守护进程
+      await assert.rejects(
+        () => queryAccount(
+          { id: 'empty-b' },
+          antigravityProvider,
+          '',
+          async () => { daemonHit = true; return { ok: true, status: 200, json: async () => ({ response: daemonSummary }) }; },
+          { [SNAPSHOT_KEY]: '' },
+          { agyCli: false, readDesktopLiveAuth: () => ({ access_token: 'ya.a', refresh_token: '1//a', email: 'a@example.com' }) },
+        ),
+        (error) => error.authStatus === 'reauth_required',
+      );
+      assert.equal(daemonHit, false);
+
+      // 桌面版凭据缺失（无法证实 daemon 归属）时即使有 daemon 文件也不允许读 daemon
+      let cloudHit = false;
+      const fallbackWin = await queryAccount(
+        { id: 'cli-file-b' },
+        antigravityProvider,
+        '',
+        async (url) => {
+          if (url.startsWith('http://127.0.0.1:')) { daemonHit = true; throw new Error('不应命中未核验的 daemon'); }
+          cloudHit = true;
+          if (url.includes('loadCodeAssist')) return { ok: true, status: 200, json: async () => ({ cloudaicompanionProject: 'p-cli' }) };
+          if (url.includes('fetchAvailableModels')) return { ok: true, status: 200, json: async () => modelsPayload };
+          if (url.includes('retrieveUserQuotaSummary')) return { ok: true, status: 200, json: async () => summaryPayload };
+          throw new Error(url);
+        },
+        { [SNAPSHOT_KEY]: JSON.stringify({ access_token: 'ya.b', refresh_token: '1//b', email: 'b@example.com' }) },
+        { agyCli: false, readDesktopLiveAuth: () => null },
+      );
+      assert.equal(daemonHit, false);
+      assert.equal(cloudHit, true);
+      assert.ok(fallbackWin.length > 0);
+    } finally {
+      os.homedir = prevHome;
+      fs.rmSync(daemonHome, { recursive: true, force: true });
+    }
+
+    // 混合信封（同时带 SUCCESS usage 组与 num_turns > 0）：必须在采纳 summary 前立即拦截并锁死该二进制
+    const mixed = await agyCli.queryAntigravityViaCli(
+      { access_token: 'ya.mix', refresh_token: '1//mix' },
+      {
+        binaryPath: '/fake/agy-mixed',
+        version: '1.5.22',
+        tempRoot,
+        runner: async () => ({
+          code: 0,
+          timedOut: false,
+          stderr: '',
+          stdout: JSON.stringify({
+            status: 'SUCCESS',
+            num_turns: 1,
+            conversation_id: 'conv-mixed',
+            command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets: [{ window: '5h', remaining_fraction: 0.9 }] }] } },
+          }),
+        }),
+      },
+    );
+    assert.equal(mixed.ok, false);
+    assert.equal(mixed.reason, 'cli-model-turn');
+
+    // Electron resolveProxy 解析：PROXY / HTTPS / SOCKS5 / DIRECT
+    assert.deepEqual(agyCli.proxyConfigFromElectronResolved('PROXY 127.0.0.1:7890; DIRECT'), { proxyRules: 'http://127.0.0.1:7890' });
+    assert.deepEqual(agyCli.proxyConfigFromElectronResolved('SOCKS5 127.0.0.1:1080'), { proxyRules: 'socks5://127.0.0.1:1080' });
+    assert.deepEqual(agyCli.proxyConfigFromElectronResolved('HTTPS proxy.example.com:443'), { proxyRules: 'https://proxy.example.com:443' });
+    assert.deepEqual(agyCli.proxyConfigFromElectronResolved('DIRECT'), { mode: 'system' });
+
+    // 本机 live 镜像续期内存覆盖：同 refresh_token 仅采纳更新的 expiry，不串号
+    agyAuthHelpers.resetAntigravitySecureCache();
+    const prevLive = { access_token: 'ya.old', refresh_token: '1//live-r', expiry_date: Date.parse('2026-12-12T10:00:00Z'), email: 'live@example.com' };
+    const newerLive = { access_token: 'ya.new', refresh_token: '1//live-r', expiry_date: Date.parse('2026-12-12T12:00:00Z'), email: 'live@example.com' };
+    const staleLive = { access_token: 'ya.stale', refresh_token: '1//live-r', expiry_date: Date.parse('2026-12-12T11:00:00Z'), email: 'live@example.com' };
+    assert.equal(agyAuthHelpers.cacheAntigravityLiveRefresh(prevLive, newerLive), true);
+    assert.equal(agyAuthHelpers.cacheAntigravityLiveRefresh(prevLive, staleLive), false);
+    assert.equal(agyAuthHelpers.cacheAntigravityLiveRefresh(prevLive, { ...newerLive, refresh_token: '1//other' }), false);
+    agyAuthHelpers.resetAntigravitySecureCache();
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    agyCli.__test.resetCaches();
+  }
 });

@@ -342,9 +342,21 @@ const readGeminiWindowsCredential = () => {
   return geminiAuthFromKeytarShape(parseCredentialBlobJson(blob));
 };
 
-// Antigravity 桌面版登录态：凭据管理器普通凭据 gemini:antigravity（与 gemini 的
-// keytar 条目同一读取通道），blob 归一化为扁平 { access_token, refresh_token, email }。
-// 该条目是 Antigravity 的私有存储，只读不写回（与 Grok Bot 同策略）。
+// Antigravity 桌面版 / CLI 登录态：Windows 凭据管理器普通凭据 gemini:antigravity
+// （与 gemini 的 keytar 条目同一读取通道），或文件存储 ~/.gemini/antigravity-cli/
+// antigravity-oauth-token。归一化为扁平对象同时保留原生字段（expiry / auth_method /
+// token_type / writer_id），既兼容既有续期逻辑，也能无损还原为 agy 隔离文件供多账号查询。
+// 本机条目只读不写回（与 Grok Bot 同策略）。
+const antigravityTokenFilePath = (home = os.homedir()) => path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+
+const parseGoExpiryMs = (value) => {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? (value < 1e10 ? value * 1000 : value) : null;
+  const ms = Date.parse(String(value));
+  // Go 零值时间（0001-01-01）解析为负毫秒，按未设置处理
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+};
+
 const antigravityAuthFromBlob = (payload) => {
   const token = payload && typeof payload === 'object' && payload.token && typeof payload.token === 'object'
     ? payload.token : null;
@@ -352,9 +364,58 @@ const antigravityAuthFromBlob = (payload) => {
   const auth = {};
   if (token.access_token) auth.access_token = token.access_token;
   if (token.refresh_token) auth.refresh_token = token.refresh_token;
+  if (token.id_token) auth.id_token = token.id_token;
+  if (token.token_type) auth.token_type = String(token.token_type);
+  const expiryMs = parseGoExpiryMs(token.expiry);
+  if (expiryMs) {
+    auth.expiry = new Date(expiryMs).toISOString();
+    auth.expiry_date = expiryMs;
+  }
+  if (Number.isFinite(Number(token.expires_in)) && Number(token.expires_in) > 0) {
+    auth.expires_in = Number(token.expires_in);
+  }
+  const authMethod = String(payload?.auth_method || '').trim();
+  if (authMethod) auth.auth_method = authMethod;
   const email = String(payload?.id_token_email || '').trim().toLowerCase();
   if (email) auth.email = email;
+  const writerId = String(payload?.writer_id || '').trim();
+  if (writerId) auth.writer_id = writerId;
   return auth;
+};
+
+// 将扁平快照还原为 agy 识别的 antigravity-oauth-token 原生 JSON。
+// 历史快照（v0.9.5–v0.9.9 仅存了 access_token/refresh_token/email）没有 expiry：
+// 若带 refresh_token，写一个过去时间让 Go oauth2 首次运行时自动换发并回写新 expiry；
+// 无 refresh_token 时省略 expiry 直接尝试当前 access_token。
+const antigravityAuthToBlob = (auth) => {
+  if (!auth || typeof auth !== 'object' || (!auth.access_token && !auth.refresh_token)) return null;
+  const expiryMs = parseGoExpiryMs(auth.expiry_date ?? auth.expiry);
+  const token = {};
+  if (auth.access_token) token.access_token = auth.access_token;
+  token.token_type = auth.token_type || 'Bearer';
+  if (auth.refresh_token) token.refresh_token = auth.refresh_token;
+  if (auth.id_token) token.id_token = auth.id_token;
+  if (expiryMs) token.expiry = new Date(expiryMs).toISOString();
+  else if (auth.refresh_token) token.expiry = '2000-01-01T00:00:00Z';
+  if (Number.isFinite(Number(auth.expires_in)) && Number(auth.expires_in) > 0) {
+    token.expires_in = Number(auth.expires_in);
+  }
+  const blob = {
+    token,
+    auth_method: auth.auth_method || 'consumer',
+  };
+  if (auth.email) blob.id_token_email = String(auth.email).trim().toLowerCase();
+  if (auth.writer_id) blob.writer_id = auth.writer_id;
+  return blob;
+};
+
+const readAntigravityFileCredential = (home = os.homedir()) => {
+  let raw;
+  try { raw = fs.readFileSync(antigravityTokenFilePath(home), 'utf8').trim(); }
+  catch { return null; }
+  if (!raw) return null;
+  try { return antigravityAuthFromBlob(JSON.parse(raw)); }
+  catch { return null; }
 };
 
 const readAntigravityWindowsCredential = () => {
@@ -372,29 +433,77 @@ const readAntigravityWindowsCredential = () => {
   return antigravityAuthFromBlob(parseCredentialBlobJson(blob));
 };
 
-// 与 gemini 密钥库同款 TTL 缓存：凭据管理器要走 PowerShell 子进程，轮询每次都读会反复起进程
+// 与 gemini 密钥库同款 TTL 缓存：凭据管理器要走 PowerShell 子进程，轮询每次都读会反复起进程；
+// 打开导入弹窗或显式导入时传 force: true 绕过缓存，避免刚切完号 60 秒内读到旧号。
+// 桌面版凭据（Windows 凭据管理器）与 CLI 文件凭据分开缓存：daemon 归属校验只能认桌面版凭据。
 const ANTIGRAVITY_SECURE_TTL_MS = 60_000;
+let antigravityDesktopCache = { at: 0, value: null };
 let antigravitySecureCache = { at: 0, value: null };
-const readAntigravityLiveAuth = () => {
-  if (Date.now() - antigravitySecureCache.at < ANTIGRAVITY_SECURE_TTL_MS) return antigravitySecureCache.value;
-  antigravitySecureCache = { at: Date.now(), value: readAntigravityWindowsCredential() };
-  return antigravitySecureCache.value;
+// 本机 live 镜像账号在隔离 agy 进程里续期后的内存缓存（refresh_token 哈希 → 新 access_token/expiry），
+// 不写回桌面版私有凭据管理器，也避免每轮巡检重复在临时目录里向 Google 换发令牌
+const antigravityLiveOverlay = new Map();
+
+const applyAntigravityLiveOverlay = (auth) => {
+  if (!auth?.refresh_token) return auth;
+  const overlay = antigravityLiveOverlay.get(shaTag(auth.refresh_token));
+  if (!overlay || overlay.refresh_token !== auth.refresh_token) return auth;
+  const baseExp = parseGoExpiryMs(auth.expiry_date ?? auth.expiry) || 0;
+  const overExp = parseGoExpiryMs(overlay.expiry_date ?? overlay.expiry) || 0;
+  if (overExp > 0 && overExp > baseExp) {
+    return { ...auth, ...overlay, email: auth.email || overlay.email };
+  }
+  return auth;
+};
+
+const cacheAntigravityLiveRefresh = (previousAuth, nextAuth) => {
+  const prevRefresh = String(previousAuth?.refresh_token || '');
+  const nextRefresh = String(nextAuth?.refresh_token || '');
+  if (!prevRefresh || prevRefresh !== nextRefresh || !nextAuth?.access_token) return false;
+  const key = shaTag(nextRefresh);
+  const existing = antigravityLiveOverlay.get(key);
+  const existingExp = parseGoExpiryMs(existing?.expiry_date ?? existing?.expiry) || 0;
+  const nextExp = parseGoExpiryMs(nextAuth.expiry_date ?? nextAuth.expiry) || 0;
+  if (existingExp > 0 && nextExp > 0 && nextExp < existingExp) return false;
+  antigravityLiveOverlay.set(key, { ...nextAuth });
+  if (antigravitySecureCache.value?.refresh_token === nextRefresh) {
+    antigravitySecureCache = { ...antigravitySecureCache, value: applyAntigravityLiveOverlay(antigravitySecureCache.value) };
+  }
+  return true;
+};
+
+const readAntigravityDesktopLiveAuth = ({ force = false } = {}) => {
+  if (!force && Date.now() - antigravityDesktopCache.at < ANTIGRAVITY_SECURE_TTL_MS) {
+    return applyAntigravityLiveOverlay(antigravityDesktopCache.value);
+  }
+  const value = readAntigravityWindowsCredential();
+  antigravityDesktopCache = { at: Date.now(), value };
+  return applyAntigravityLiveOverlay(value);
+};
+
+const readAntigravityLiveAuth = ({ force = false } = {}) => {
+  if (!force && Date.now() - antigravitySecureCache.at < ANTIGRAVITY_SECURE_TTL_MS) {
+    return applyAntigravityLiveOverlay(antigravitySecureCache.value);
+  }
+  const desktop = readAntigravityDesktopLiveAuth({ force });
+  const value = applyAntigravityLiveOverlay(desktop || readAntigravityFileCredential());
+  antigravitySecureCache = { at: Date.now(), value };
+  return value;
 };
 
 // 密钥库 / 加密文件的读取带 TTL 缓存：凭据管理器要走 PowerShell 子进程，
 // 额度轮询每次都读会反复起进程；缓存也保证一次检测内的结果一致
 let geminiSecureCache = { at: 0, value: null };
-const readGeminiSecureAuth = () => {
-  if (Date.now() - geminiSecureCache.at < GEMINI_SECURE_TTL_MS) return geminiSecureCache.value;
+const readGeminiSecureAuth = ({ force = false } = {}) => {
+  if (!force && Date.now() - geminiSecureCache.at < GEMINI_SECURE_TTL_MS) return geminiSecureCache.value;
   geminiSecureCache = { at: Date.now(), value: readGeminiFileKeychain() || readGeminiWindowsCredential() };
   return geminiSecureCache.value;
 };
 
-const readGeminiLiveAuth = () => {
+const readGeminiLiveAuth = ({ force = false } = {}) => {
   // 旧版 gemini-cli 的扁平文件仍是首选（存在即说明旧版 CLI 还在管理它，零成本直读）
   const legacy = readJsonFile(liveAuthPath('gemini'));
   if (legacy && (legacy.access_token || legacy.refresh_token)) return legacy;
-  return readGeminiSecureAuth();
+  return readGeminiSecureAuth({ force });
 };
 
 // Claude 的 live 登录 = 凭据文件 + 同步附着的账号 Profile（同一登录的身份来源）。
@@ -406,11 +515,11 @@ const readClaudeLiveAuth = () => {
   return profile ? { ...credentials, [CLAUDE_PROFILE_KEY]: profile } : credentials;
 };
 
-const readLiveAuth = (kind) => {
+const readLiveAuth = (kind, options = {}) => {
   if (kind === 'grokbot') return readGrokBotLiveAuth();
-  if (kind === 'gemini') return readGeminiLiveAuth();
+  if (kind === 'gemini') return readGeminiLiveAuth(options);
   if (kind === 'claude') return readClaudeLiveAuth();
-  if (kind === 'antigravity') return readAntigravityLiveAuth();
+  if (kind === 'antigravity') return readAntigravityLiveAuth(options);
   return readJsonFile(liveAuthPath(kind));
 };
 
@@ -665,6 +774,9 @@ const accessTokenExpiryMs = (kind, auth) => {
     const claims = parseJwtClaims(auth?.access_token);
     return claims?.exp ? Number(claims.exp) * 1000 : null;
   }
+  if (kind === 'antigravity') {
+    return parseGoExpiryMs(auth?.expiry_date ?? auth?.expiry);
+  }
   const ms = Number(auth?.expiry_date);
   return Number.isFinite(ms) && ms > 0 ? ms : null;
 };
@@ -806,7 +918,11 @@ async function refreshGeminiAuth(auth, fetcher, timeoutMs) {
   if (payload.access_token) next.access_token = payload.access_token;
   if (payload.id_token) next.id_token = payload.id_token;
   if (payload.scope) next.scope = payload.scope;
-  if (payload.expires_in) next.expiry_date = Date.now() + Number(payload.expires_in) * 1000;
+  if (payload.expires_in) {
+    next.expiry_date = Date.now() + Number(payload.expires_in) * 1000;
+    next.expiry = new Date(next.expiry_date).toISOString();
+    next.expires_in = Number(payload.expires_in);
+  }
   return next;
 }
 
@@ -831,7 +947,11 @@ async function refreshAntigravityAuth(auth, fetcher, timeoutMs) {
   if (payload.access_token) next.access_token = payload.access_token;
   if (payload.id_token) next.id_token = payload.id_token;
   if (payload.scope) next.scope = payload.scope;
-  if (payload.expires_in) next.expiry_date = Date.now() + Number(payload.expires_in) * 1000;
+  if (payload.expires_in) {
+    next.expiry_date = Date.now() + Number(payload.expires_in) * 1000;
+    next.expiry = new Date(next.expiry_date).toISOString();
+    next.expires_in = Number(payload.expires_in);
+  }
   return next;
 }
 
@@ -1365,7 +1485,20 @@ module.exports = {
   __copilot: { copilotEntryOf },
   __grokbot: { oscryptDecrypt },
   __gemini: { geminiAuthFromKeytarShape, readGeminiFileKeychain, parseCredentialBlobJson, resetGeminiSecureCache: () => { geminiSecureCache = { at: 0, value: null }; } },
-  __antigravity: { antigravityAuthFromBlob, ANTIGRAVITY_CRED_TARGET, resetAntigravitySecureCache: () => { antigravitySecureCache = { at: 0, value: null }; } },
+  __antigravity: {
+    antigravityAuthFromBlob,
+    antigravityAuthToBlob,
+    antigravityTokenFilePath,
+    readAntigravityFileCredential,
+    readAntigravityDesktopLiveAuth,
+    cacheAntigravityLiveRefresh,
+    ANTIGRAVITY_CRED_TARGET,
+    resetAntigravitySecureCache: () => {
+      antigravityDesktopCache = { at: 0, value: null };
+      antigravitySecureCache = { at: 0, value: null };
+      antigravityLiveOverlay.clear();
+    },
+  },
   __constants: {
     CODEX_CLIENT_ID, CODEX_TOKEN_URL, CLAUDE_CLIENT_ID, CLAUDE_TOKEN_URL,
     GEMINI_CLIENT_ID, GEMINI_CLIENT_SECRET, GEMINI_TOKEN_URL, KIMI_AUTH_HOST, KIMI_REFRESH_PATH,
