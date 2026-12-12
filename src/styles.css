@@ -1361,14 +1361,6 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .local-cli-model-filter-select { height: 26px; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; padding: 0 7px 0 8px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink-soft); background: var(--control); font-size: 10px; font-weight: 600; cursor: pointer; transition: border-color .15s, background .15s, color .15s; }
 .local-cli-model-filter-select:hover:not(:disabled) { border-color: var(--hover-border); color: var(--ink); }
 .local-cli-model-filter-select:disabled { opacity: .48; cursor: not-allowed; }
-.local-cli-model-filter-select.normal { border-color: color-mix(in srgb, var(--sky) 48%, var(--line)); color: #6fb8f2; background: color-mix(in srgb, var(--sky) 15%, var(--control)); }
-.local-cli-model-filter-select.normal:hover:not(:disabled) { border-color: color-mix(in srgb, var(--sky) 72%, var(--line)); background: color-mix(in srgb, var(--sky) 22%, var(--control)); color: #8ec8f8; }
-.local-cli-model-filter-select.filtered { border-color: color-mix(in srgb, #e55353 56%, var(--line)); color: #f47c7c; background: color-mix(in srgb, #e55353 16%, var(--control)); }
-.local-cli-model-filter-select.filtered:hover:not(:disabled) { border-color: color-mix(in srgb, #e55353 78%, var(--line)); background: color-mix(in srgb, #e55353 23%, var(--control)); color: #ff9494; }
-:root[data-theme='light'] .local-cli-model-filter-select.normal { border-color: color-mix(in srgb, var(--sky) 46%, var(--line)); color: #1f6fb2; background: color-mix(in srgb, var(--sky) 12%, var(--control)); }
-:root[data-theme='light'] .local-cli-model-filter-select.normal:hover:not(:disabled) { border-color: color-mix(in srgb, var(--sky) 68%, var(--line)); background: color-mix(in srgb, var(--sky) 18%, var(--control)); color: #175c96; }
-:root[data-theme='light'] .local-cli-model-filter-select.filtered { border-color: color-mix(in srgb, #d94141 50%, var(--line)); color: #c43030; background: color-mix(in srgb, #d94141 11%, var(--control)); }
-:root[data-theme='light'] .local-cli-model-filter-select.filtered:hover:not(:disabled) { border-color: color-mix(in srgb, #d94141 72%, var(--line)); background: color-mix(in srgb, #d94141 17%, var(--control)); color: #a82424; }
 .local-cli-model-filter-select svg { flex: 0 0 auto; transition: transform .15s; }
 .local-cli-model-filter-select svg.flip { transform: rotate(180deg); }
 .local-cli-model-filter-label { white-space: nowrap; }

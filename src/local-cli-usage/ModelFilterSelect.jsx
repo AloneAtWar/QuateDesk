@@ -129,9 +129,7 @@ export default function ModelFilterSelect({
 
   const countText = loading && totalCount === 0
     ? '…'
-    : excludedCount > 0
-      ? `${visibleCount}/${totalCount}`
-      : String(totalCount);
+    : `${visibleCount}/${totalCount}`;
 
   const buttonTitle = excludedCount > 0
     ? `当前界面显示 ${visibleCount}/${totalCount} 个相关模型，已临时移除：${excludedNames}（仅本次查看生效，不影响全局）`
@@ -186,7 +184,7 @@ export default function ModelFilterSelect({
     <button
       type="button"
       ref={buttonRef}
-      className={`local-cli-model-filter-select${excludedCount > 0 ? ' filtered' : totalCount > 0 ? ' normal' : ''}`}
+      className="local-cli-model-filter-select"
       disabled={disabled}
       title={buttonTitle}
       aria-haspopup="dialog"
